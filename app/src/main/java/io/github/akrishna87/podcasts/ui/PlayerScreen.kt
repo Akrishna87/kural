@@ -159,7 +159,7 @@ fun PlayerScreen(vm: PodcastViewModel) {
 
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when (tab) {
-                        PlayerTab.NOW -> if (e.isVideoFile) VideoPanel(vm, e) else NowPanel(vm, e, art, show, chapters.getOrNull(chapter))
+                        PlayerTab.NOW -> if (e.isVideo) VideoPanel(vm, e) else NowPanel(vm, e, art, show, chapters.getOrNull(chapter))
                         PlayerTab.CHAPTERS -> ChaptersPanel(vm, chapters, chapter)
                         PlayerTab.TRANSCRIPT -> TranscriptPanel(vm, e)
                         PlayerTab.NOTES -> NotesPanel(vm, e)
