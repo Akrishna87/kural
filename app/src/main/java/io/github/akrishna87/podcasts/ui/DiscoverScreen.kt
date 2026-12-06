@@ -41,6 +41,8 @@ import io.github.akrishna87.podcasts.Screen
 import io.github.akrishna87.podcasts.SearchMode
 import io.github.akrishna87.podcasts.feed.Category
 import io.github.akrishna87.podcasts.feed.DirectoryPodcast
+import io.github.akrishna87.podcasts.feed.YouTube
+import io.github.akrishna87.podcasts.feed.YouTubePodcast
 
 /** Find shows: top charts, categories, and search across shows and every episode of every podcast. */
 @Composable
@@ -49,6 +51,7 @@ fun DiscoverScreen(vm: PodcastViewModel) {
     val focus = LocalFocusManager.current
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importOpml) }
     var addByUrl by remember { mutableStateOf(false) }
+    var addYouTube by remember { mutableStateOf(false) }
     // Voice search: the phone's own speech recogniser turns what you say into the search.
     val listener = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
@@ -116,6 +119,22 @@ fun DiscoverScreen(vm: PodcastViewModel) {
             }
         }
 
+        item { SectionTitle("Video podcasts on YouTube") }
+        item {
+            Text(
+                "Only the shows you pick. Nothing else from YouTube is added.",
+                color = Palette.SubText,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 0.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(YouTube.SUGGESTED, key = { it.handle }) { show ->
+                    VideoShowTile(show) { vm.openYouTube(show.handle) }
+                }
+            }
+        }
+
         item { SectionTitle("Browse by category") }
         item {
             val cats = vm.categories
@@ -131,6 +150,13 @@ fun DiscoverScreen(vm: PodcastViewModel) {
 
         item { SectionTitle("More ways to add shows") }
         item {
+            ListItem(
+                headlineContent = { Text("Add a YouTube podcast") },
+                supportingContent = { Text("A channel, @handle or podcast playlist link") },
+                leadingContent = { Icon(Icons.Rounded.SmartDisplay, contentDescription = null, tint = Palette.Coral) },
+                modifier = Modifier.clickable { addYouTube = true },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
             ListItem(
                 headlineContent = { Text("Add by feed address") },
                 supportingContent = { Text("Any RSS feed, including private and members-only feeds") },
@@ -153,6 +179,30 @@ fun DiscoverScreen(vm: PodcastViewModel) {
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
         }
+    }
+
+    if (addYouTube) {
+        var link by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addYouTube = false },
+            title = { Text("Add a YouTube podcast") },
+            text = {
+                Column {
+                    Text("Paste a channel link, an @handle, or the link to the show's podcast playlist. A playlist follows just that show; a channel follows its long videos (no Shorts or live streams).", fontSize = 13.sp, color = Palette.SubText)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = link,
+                        onValueChange = { link = it },
+                        placeholder = { Text("@handle or https://youtube.com/…") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { addYouTube = false; vm.openYouTube(link) }),
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { addYouTube = false; vm.openYouTube(link) }, enabled = link.isNotBlank()) { Text("Open") } },
+            dismissButton = { TextButton(onClick = { addYouTube = false }) { Text("Cancel") } },
+        )
     }
 
     if (addByUrl) {
@@ -209,6 +259,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.searchResults(vm: Pod
                 }
             }
         }
+        SearchMode.VIDEO -> {
+            if (vm.videoResults.isEmpty()) item { NoResults(vm) }
+            else item {
+                Text(
+                    "Video episodes about “${vm.searchedFor}”. For YouTube shows, use Video podcasts on Discover.",
+                    color = Palette.SubText,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            items(vm.videoResults, key = { "v" + it.episode.id }) { r -> EpisodeRow(vm, r.episode) }
+        }
         SearchMode.MY_EPISODES -> {
             if (vm.myResults.isEmpty()) item { NoResults(vm) }
             items(vm.myResults, key = { "m" + it.id }) { e -> EpisodeRow(vm, e) }
@@ -222,6 +284,7 @@ private fun NoResults(vm: PodcastViewModel) {
         when (vm.searchMode) {
             SearchMode.SHOWS -> "No shows found for “${vm.searchedFor}”. Try Episodes to search inside every podcast."
             SearchMode.EPISODES -> "No episodes found for “${vm.searchedFor}”."
+            SearchMode.VIDEO -> "No video episodes found for “${vm.searchedFor}”."
             SearchMode.MY_EPISODES -> "Nothing in the shows you follow mentions “${vm.searchedFor}”."
         },
         color = Palette.SubText,
@@ -259,6 +322,23 @@ private fun ShowResultRow(vm: PodcastViewModel, p: DirectoryPodcast) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun VideoShowTile(show: YouTubePodcast, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .width(168.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFFB3261E), Color(0xFF5B1410))))
+            .clickable(onClickLabel = "Open ${show.title}", onClick = onClick)
+            .padding(12.dp),
+    ) {
+        Icon(Icons.Rounded.SmartDisplay, contentDescription = null, tint = Color.White)
+        Spacer(Modifier.height(10.dp))
+        Text(show.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, minLines = 2)
+        Text(show.blurb, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, minLines = 3)
     }
 }
 

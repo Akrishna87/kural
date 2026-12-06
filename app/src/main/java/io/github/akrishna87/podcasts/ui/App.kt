@@ -110,6 +110,7 @@ fun PodwaveApp(vm: PodcastViewModel) {
         ) {
             PlayerScreen(vm)
         }
+        vm.youtube?.let { YouTubeScreen(vm, it) }
         SnackbarHost(
             snackbar,
             Modifier.align(Alignment.BottomCenter).padding(bottom = if (vm.showPlayer) navInset + 16.dp else bottomSpace - 8.dp),
