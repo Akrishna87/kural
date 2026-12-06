@@ -34,6 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.annotation.OptIn
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import io.github.akrishna87.podcasts.Load
 import io.github.akrishna87.podcasts.PodcastViewModel
@@ -151,7 +159,7 @@ fun PlayerScreen(vm: PodcastViewModel) {
 
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when (tab) {
-                        PlayerTab.NOW -> NowPanel(vm, e, art, show, chapters.getOrNull(chapter))
+                        PlayerTab.NOW -> if (e.isVideoFile) VideoPanel(vm, e) else NowPanel(vm, e, art, show, chapters.getOrNull(chapter))
                         PlayerTab.CHAPTERS -> ChaptersPanel(vm, chapters, chapter)
                         PlayerTab.TRANSCRIPT -> TranscriptPanel(vm, e)
                         PlayerTab.NOTES -> NotesPanel(vm, e)
@@ -390,6 +398,99 @@ private fun NowPanel(vm: PodcastViewModel, e: Episode, art: String?, show: Strin
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text("Chapter link", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** A video episode: its picture in place of the artwork, with double-tap to skip and a full-screen button. */
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoPanel(vm: PodcastViewModel, e: Episode) {
+    val player = vm.videoPlayer
+    var fullScreen by remember { mutableStateOf(false) }
+    var jumpFlash by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(jumpFlash) {
+        if (jumpFlash != null) {
+            delay(650)
+            jumpFlash = null
+        }
+    }
+    val prefs = vm.prefs()
+    val back = Settings.skipBackSec(prefs)
+    val forward = Settings.skipForwardSec(prefs)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black)
+            .semantics { contentDescription = "Video of ${e.title}" }
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { at ->
+                    val dir = if (at.x < size.width / 2f) -1 else 1
+                    if (dir < 0) vm.seekBack() else vm.seekForward()
+                    jumpFlash = dir
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (player != null && !fullScreen) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { it.player = player },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        jumpFlash?.let { dir ->
+            JumpBadge(
+                if (dir < 0) skipBackIcon(back) else skipForwardIcon(forward),
+                if (dir < 0) "−$back s" else "+$forward s",
+                Modifier.align(if (dir < 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 20.dp),
+            )
+        }
+        IconButton(
+            onClick = { fullScreen = true },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+        ) { Icon(Icons.Rounded.Fullscreen, "Full screen", tint = Color.White) }
+    }
+    if (fullScreen && player != null) FullScreenVideo(player) { fullScreen = false }
+}
+
+/** The video over the whole screen, turned sideways, with the player's own controls. */
+@OptIn(UnstableApi::class)
+@Composable
+private fun FullScreenVideo(player: Player, onClose: () -> Unit) {
+    val activity = LocalContext.current as? android.app.Activity
+    DisposableEffect(Unit) {
+        val before = activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { activity?.requestedOrientation = before }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = true
+                        controllerShowTimeoutMs = 3000
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { it.player = player },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {
+                Icon(Icons.Rounded.FullscreenExit, "Exit full screen", tint = Color.White)
             }
         }
     }

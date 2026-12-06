@@ -195,7 +195,7 @@ fun EpisodeRow(
                     formatDate(e.publishedAt).takeIf { it.isNotEmpty() },
                     lengthLabel(e, s).takeIf { it.isNotEmpty() },
                     if (e.type == "bonus") "Bonus" else if (e.type == "trailer") "Trailer" else null,
-                    if (e.isVideo) "Video" else null,
+                    if (e.isYouTube) "YouTube" else if (e.isVideo) "Video" else null,
                 ).joinToString("  ·  ")
                 Text(meta, color = Palette.SubText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -274,13 +274,16 @@ fun EpisodeMenu(
             val s = vm.state(e.id)
             val close = { open = false }
             extra?.invoke(this, close)
-            if (vm.inQueue(e.id)) {
+            if (e.isYouTube) {
+                // Plays in YouTube's own player: no queue, no download.
+            } else if (vm.inQueue(e.id)) {
                 MenuItem("Remove from Up Next", Icons.Rounded.PlaylistRemove) { vm.removeFromQueue(e.id); close() }
             } else {
                 MenuItem("Play next", Icons.Rounded.PlaylistPlay) { vm.playNext(e); close() }
                 MenuItem("Play last", Icons.Rounded.PlaylistAdd) { vm.playLast(e); close() }
             }
             when {
+                e.isYouTube -> Unit
                 s?.downloaded == true -> MenuItem("Remove download", Icons.Rounded.DeleteOutline) { vm.deleteDownload(e.id); close() }
                 (s?.downloadId ?: 0L) != 0L -> MenuItem("Cancel download", Icons.Rounded.Close) { vm.deleteDownload(e.id); close() }
                 else -> MenuItem("Download", Icons.Rounded.Download) { vm.download(e); close() }

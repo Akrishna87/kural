@@ -53,6 +53,7 @@ import io.github.akrishna87.podcasts.feed.Http
 import io.github.akrishna87.podcasts.feed.Opml
 import io.github.akrishna87.podcasts.feed.ParsedFeed
 import io.github.akrishna87.podcasts.feed.Transcript
+import io.github.akrishna87.podcasts.feed.YouTube
 import io.github.akrishna87.podcasts.feed.TranscriptParser
 import io.github.akrishna87.podcasts.feed.formatClock
 import io.github.akrishna87.podcasts.feed.indexAt
@@ -80,7 +81,7 @@ enum class LibraryTab(val label: String) {
     SHOWS("Shows"), FILTERS("Filters"), DOWNLOADS("Downloads"), STARRED("Favourites"), BOOKMARKS("Bookmarks"), HISTORY("History")
 }
 
-enum class SearchMode(val label: String) { SHOWS("Shows"), EPISODES("Episodes"), MY_EPISODES("My shows") }
+enum class SearchMode(val label: String) { SHOWS("Shows"), EPISODES("Episodes"), VIDEO("Video"), MY_EPISODES("My shows") }
 
 sealed interface Screen {
     /** A show: from your library by feed, or from the directory (whose feed may need looking up). */
@@ -214,6 +215,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     /** A show we know of: followed or played, previewed, or found by an episode search or alert. */
     private fun anyPodcast(id: String) = lib.podcast(id) ?: previews[id]?.podcast
         ?: episodeResults.firstOrNull { it.podcast.id == id }?.podcast
+        ?: videoResults.firstOrNull { it.podcast.id == id }?.podcast
         ?: snap.hits.firstOrNull { it.podcast.id == id }?.podcast
 
     fun podcastTitle(id: String): String {
@@ -378,13 +380,54 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     // ----- Episodes -----
 
     fun play(e: Episode) {
+        if (e.isYouTube) {
+            watchOnYouTube(e)
+            return
+        }
         keep(e)
         lib.playNow(e)
         ensureController()
     }
 
+    /** The YouTube video being watched, in YouTube's own player (it can't be played by the app's). */
+    var youtube by mutableStateOf<Episode?>(null); private set
+
+    private fun watchOnYouTube(e: Episode) {
+        keep(e)
+        lib.updateState(e) { it.copy(isNew = false) }
+        controller?.pause()
+        showPlayer = false
+        youtube = e
+    }
+
+    fun closeYouTube() {
+        youtube = null
+    }
+
+    /** Opens a YouTube channel, playlist or video link (or @handle) as a show to look at and follow. */
+    fun openYouTube(input: String) {
+        val text = input.trim()
+        if (text.isEmpty()) return
+        say("Finding the YouTube show…")
+        viewModelScope.launch {
+            try {
+                val feed = withContext(Dispatchers.IO) { YouTube.resolveFeed(text) }
+                selectSection(Section.DISCOVER)
+                open(Screen.PodcastPage(lib.findByFeed(feed)?.id ?: feed))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say(if (e is java.io.IOException && e.message?.startsWith("Couldn't find") == true) e.message.orEmpty() else friendlyError(e))
+            }
+        }
+    }
+
     /** Plays an episode from [ms] (a bookmark, a timestamp in the notes, a chapter). */
     fun playAt(e: Episode, ms: Long) {
+        if (e.isYouTube) {
+            watchOnYouTube(e)
+            return
+        }
         if (currentId == e.id) {
             controller?.let {
                 it.seekTo(ms)
@@ -398,12 +441,14 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playNext(e: Episode) {
+        if (e.isYouTube) return say("YouTube videos open in YouTube's player and can't be queued")
         keep(e)
         lib.playNext(e)
         say(if (lib.queue().size == 1) "Ready to play" else "Playing next")
     }
 
     fun playLast(e: Episode) {
+        if (e.isYouTube) return say("YouTube videos open in YouTube's player and can't be queued")
         keep(e)
         lib.playLast(e)
         say("Added to Up Next")
@@ -444,6 +489,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissNew(ids: Collection<String>) = lib.dismissNew(ids)
 
     fun download(e: Episode) {
+        if (e.isYouTube) return say("YouTube videos can't be downloaded here")
         keep(e)
         try {
             Downloads.start(context, lib, e)
@@ -683,6 +729,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     var searchError by mutableStateOf<String?>(null); private set
     var showResults by mutableStateOf<List<DirectoryPodcast>>(emptyList()); private set
     var episodeResults by mutableStateOf<List<DirectoryEpisode>>(emptyList()); private set
+    var videoResults by mutableStateOf<List<DirectoryEpisode>>(emptyList()); private set
     var myResults by mutableStateOf<List<Episode>>(emptyList()); private set
     var searchedFor by mutableStateOf<String?>(null); private set
     private var searchJob: Job? = null
@@ -776,6 +823,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
                 when (searchMode) {
                     SearchMode.SHOWS -> showResults = withContext(Dispatchers.IO) { Directory.searchPodcasts(q) }
                     SearchMode.EPISODES -> episodeResults = withContext(Dispatchers.IO) { Directory.searchEpisodes(q) }
+                    SearchMode.VIDEO -> videoResults = withContext(Dispatchers.IO) { Directory.searchEpisodes(q, limit = 200).filter { it.episode.isVideo } }
                     SearchMode.MY_EPISODES -> myResults = withContext(Dispatchers.IO) { lib.searchEpisodes(q) }
                 }
             } catch (e: CancellationException) {
@@ -801,6 +849,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         searchError = null
         showResults = emptyList()
         episodeResults = emptyList()
+        videoResults = emptyList()
         myResults = emptyList()
     }
 
@@ -815,6 +864,10 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens a feed address, Apple Podcasts link or itpc:// / pcast:// / feed:// link. */
     fun openLink(raw: String) {
         val link = raw.trim().substringBefore(' ').trim()
+        if (YouTube.isYouTubeLink(link) && !YouTube.isFeed(link)) {
+            openYouTube(link)
+            return
+        }
         val apple = Directory.appleIdIn(link)
         if (apple != null) {
             selectSection(Section.DISCOVER)
@@ -982,6 +1035,9 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     private var controller: MediaController? = null
+
+    /** The player, for showing a video episode's picture. Null until the player service connects. */
+    var videoPlayer by mutableStateOf<Player?>(null); private set
     private var controllerFuture = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
 
     private val playerListener = object : Player.Listener {
@@ -1043,6 +1099,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             controller = c
+            videoPlayer = c
             c.addListener(playerListener)
             syncFromPlayer()
         }
@@ -1055,6 +1112,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
             c.removeListener(playerListener)
             c.release()
             controller = null
+            videoPlayer = null
             controllerFuture = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
             connect()
         }

@@ -96,7 +96,7 @@ fun StatsScreen(vm: PodcastViewModel) {
                     val latest = eps.firstOrNull { vm.state(it.id)?.played != true && it.type != "trailer" } ?: eps.firstOrNull()
                     if (latest != null) {
                         item {
-                            FilledTonalButton(onClick = { vm.play(latest); vm.showPlayer = true }) {
+                            FilledTonalButton(onClick = { vm.play(latest); if (!latest.isYouTube) vm.showPlayer = true }) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
                                 Text("Play the latest from ${top.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)

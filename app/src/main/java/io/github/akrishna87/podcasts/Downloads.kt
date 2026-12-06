@@ -28,6 +28,7 @@ object Downloads {
     }
 
     fun start(context: Context, lib: Library, e: Episode) {
+        if (e.isYouTube) return
         val state = lib.state(e.id)
         if (state?.downloaded == true || (state?.downloadId ?: 0L) != 0L) return
         root(context).mkdirs()
