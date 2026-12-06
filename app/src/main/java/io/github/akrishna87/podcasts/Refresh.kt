@@ -111,19 +111,17 @@ object Refresher {
     private fun handleNew(context: Context, entry: PodcastEntry, episodes: List<Episode>, notify: Boolean) {
         val lib = context.library()
         // Only real releases: not old episodes a feed suddenly re-published.
-        // YouTube videos play in YouTube's own player: they can't be queued or downloaded.
         val recent = episodes.filter { it.publishedAt == 0L || it.publishedAt > entry.subscribedAt - 7 * 86_400_000L }
             .sortedBy { it.publishedAt }
         if (recent.isEmpty()) return
         lib.markNew(recent)
         val s = entry.settings
-        val playable = recent.filter { !it.isYouTube }
         when (s.autoAdd) {
-            AutoAdd.TOP -> playable.forEach { lib.playNext(it) } // oldest first, so the newest ends up first
-            AutoAdd.BOTTOM -> playable.forEach { lib.playLast(it) }
+            AutoAdd.TOP -> recent.forEach { lib.playNext(it) } // oldest first, so the newest ends up first
+            AutoAdd.BOTTOM -> recent.forEach { lib.playLast(it) }
             AutoAdd.OFF -> Unit
         }
-        if (s.autoDownload) playable.takeLast(3).forEach { runCatching { Downloads.start(context, lib, it) } }
+        if (s.autoDownload) recent.takeLast(3).forEach { runCatching { Downloads.start(context, lib, it) } }
         if (notify && s.notify) {
             val newest = recent.last()
             val text = if (recent.size == 1) newest.title else "${newest.title} and ${recent.size - 1} more"

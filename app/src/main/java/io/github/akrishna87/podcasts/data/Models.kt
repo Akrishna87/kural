@@ -124,12 +124,6 @@ data class Episode(
 ) {
     val isVideo: Boolean get() = mimeType.startsWith("video/")
 
-    /** A video podcast on YouTube: it plays in YouTube's own player, not in the app's. */
-    val isYouTube: Boolean get() = mimeType == YOUTUBE_TYPE
-
-    /** A video the app's own player can show (a video file in the feed). */
-    val isVideoFile: Boolean get() = isVideo && !isYouTube
-
     /** The transcript we can show best, if there is one. */
     val bestTranscript: TranscriptRef? get() = transcripts.minByOrNull { it.rank }
 
@@ -183,9 +177,6 @@ data class Episode(
         fun idFor(feedUrl: String, guid: String): String = shortHash(normaliseFeedUrl(feedUrl)) + "-" + shortHash(guid)
     }
 }
-
-/** The type given to episodes taken from a YouTube feed. */
-const val YOUTUBE_TYPE = "video/youtube"
 
 /** Feed addresses differ only in http/https or a trailing slash often enough to treat them as one. */
 fun normaliseFeedUrl(url: String): String = url.trim().removePrefix("https://").removePrefix("http://").trimEnd('/').lowercase()

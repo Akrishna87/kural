@@ -141,7 +141,7 @@ fun HomeScreen(vm: PodcastViewModel) {
                                 e.title,
                                 vm.podcastTitle(e.podcastId),
                                 vm.artworkOf(e),
-                                { vm.play(e); if (!e.isYouTube) vm.showPlayer = true },
+                                { vm.play(e); vm.showPlayer = true },
                                 Modifier.width(132.dp),
                             )
                         }

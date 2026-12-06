@@ -5,7 +5,6 @@ import io.github.akrishna87.podcasts.data.Episode
 import io.github.akrishna87.podcasts.data.Person
 import io.github.akrishna87.podcasts.data.Podcast
 import io.github.akrishna87.podcasts.data.TranscriptRef
-import io.github.akrishna87.podcasts.data.YOUTUBE_TYPE
 import org.xml.sax.Attributes
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
@@ -105,7 +104,6 @@ object FeedParser {
         var type = ""
         var explicit = ""
         var atomId = ""
-        var youtubeId = ""
     }
 
     private class Handler(val feedUrl: String) : DefaultHandler() {
@@ -310,12 +308,10 @@ object FeedParser {
         }
 
         private fun build(it: ItemBuilder): Episode? {
-            val youtube = it.youtubeId.isNotBlank() && it.enclosureUrl.isEmpty()
-            val rawUrl = if (youtube) YouTube.watchUrl(it.youtubeId) else it.enclosureUrl.ifEmpty { it.mediaUrl }.ifEmpty { return null }
+            val rawUrl = it.enclosureUrl.ifEmpty { it.mediaUrl }.ifEmpty { return null }
             val audioUrl = resolveUrl(feedUrl, rawUrl)
             val declared = it.enclosureType.ifEmpty { it.mediaType }
             val type = when {
-                youtube -> YOUTUBE_TYPE
                 declared.startsWith("audio") || declared.startsWith("video") -> declared
                 // No type, or a vague one ("application/octet-stream"): go by the file's name.
                 declared.isBlank() || MEDIA_FILE.containsMatchIn(audioUrl.substringBefore('?')) -> guessType(audioUrl)
@@ -382,8 +378,6 @@ object FeedParser {
             if (name == "itunes:image") {
                 if (it != null) it.image = attr(a, "href") else if (image.isEmpty()) image = attr(a, "href")
             }
-            // YouTube feeds: the video's thumbnail is its picture.
-            if (name == "media:thumbnail" && it != null && it.image.isEmpty()) it.image = attr(a, "url")
         }
 
         private fun atomEnd(name: String, raw: String) {
@@ -396,8 +390,6 @@ object FeedParser {
                         item = null
                     }
                     "id" -> it.atomId = tidy(raw)
-                    "yt:videoId" -> it.youtubeId = tidy(raw)
-                    "media:description" -> it.notes += raw
                     "title" -> if (parent() == "entry") it.title = tidy(raw)
                     "content", "summary" -> it.notes += raw
                     "published" -> it.pubDate = tidy(raw)
@@ -416,14 +408,9 @@ object FeedParser {
 
         fun result(): ParsedFeed {
             val art = listOf(image, imageUrl, thumbnail, googleImage).firstOrNull { it.isNotBlank() }
-                ?: episodes.firstOrNull { it.mimeType == YOUTUBE_TYPE }?.artworkUrl
-            // A YouTube channel's own list is just called "Videos"; the channel's name is better.
-            val showTitle = title.ifEmpty { itunesTitle }.let { t ->
-                if (YouTube.isFeed(feedUrl) && (t.isBlank() || t == "Videos" || t.startsWith("Uploads")) && author.isNotBlank()) author else t
-            }
             val podcast = Podcast(
                 feedUrl = feedUrl,
-                title = showTitle.ifBlank { feedUrl },
+                title = title.ifEmpty { itunesTitle }.ifBlank { feedUrl },
                 author = author.ifEmpty { googleAuthor }.ifEmpty { editor.replace(Regex("^\\S+@\\S+\\s*\\((.*)\\)$"), "$1") },
                 description = longest(showNotes),
                 artworkUrl = art?.let { resolveUrl(feedUrl, it) },
