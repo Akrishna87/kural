@@ -79,6 +79,13 @@ jobs:
 
   publish:
     needs: [build, smoke-test]
+    # Only main publishes: run_number is shared by every branch, so a branch build published here
+    # would be offered to every install as an update. Manual runs on main can still publish.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # One release at a time, whatever the ref: the delete/create below must never interleave.
+    concurrency:
+      group: podcasts-apk-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write

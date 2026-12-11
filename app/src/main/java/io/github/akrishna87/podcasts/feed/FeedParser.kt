@@ -310,6 +310,9 @@ object FeedParser {
         private fun build(it: ItemBuilder): Episode? {
             val rawUrl = it.enclosureUrl.ifEmpty { it.mediaUrl }.ifEmpty { return null }
             val audioUrl = resolveUrl(feedUrl, rawUrl)
+            // Only web addresses: a file:// or content:// "enclosure" would be opened by the player
+            // and the clip maker with Podwave's own access to the phone.
+            if (!isWebUrl(audioUrl)) return null
             val declared = it.enclosureType.ifEmpty { it.mediaType }
             val type = when {
                 declared.startsWith("audio") || declared.startsWith("video") -> declared

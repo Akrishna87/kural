@@ -8,6 +8,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import io.github.akrishna87.podcasts.updater.AppUpdate
 import io.github.akrishna87.podcasts.updater.AppUpdater
 import io.github.akrishna87.podcasts.updater.UpdateCheck
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private sealed interface UpdateUi {
@@ -44,6 +47,14 @@ fun UpdateCard() {
     val scope = rememberCoroutineScope()
     var ui by remember { mutableStateOf<UpdateUi>(UpdateUi.Idle) }
     val installed = remember { updater.installedVersionCode() }
+    val installFailure by AppUpdater.installFailure.collectAsState()
+    LaunchedEffect(installFailure, ui) {
+        val reason = installFailure ?: return@LaunchedEffect
+        if (ui is UpdateUi.Confirming) {
+            ui = UpdateUi.Message(reason)
+            AppUpdater.clearInstallFailure()
+        }
+    }
 
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Podwave build $installed", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -89,6 +100,8 @@ fun UpdateCard() {
                             ui = try {
                                 updater.downloadAndInstall(current.update) { percent -> ui = UpdateUi.Downloading(percent) }
                                 UpdateUi.Confirming
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 UpdateUi.Message("Couldn't download the update: ${e.message ?: "unknown error"}")
                             }

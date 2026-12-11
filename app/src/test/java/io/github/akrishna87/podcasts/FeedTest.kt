@@ -165,6 +165,42 @@ class FeedTest {
     }
 
     @Test
+    fun parsesTwoDigitYears() {
+        assertEquals(1749528000000L, parseDate("Tue, 10 Jun 25 04:00:00 +0000"))
+        assertEquals(1749528000000L, parseDate("Tue, 10 Jun 25 04:00:00 GMT"))
+        assertEquals(1749528000000L, parseDate("10 Jun 25 04:00:00 +0000"))
+        assertEquals(1749528000000L, parseDate("Tue, 10 Jun 25 04:00 GMT"))
+        assertEquals(946598400000L, parseDate("31 Dec 99 00:00:00 GMT"))   // 1999-12-31
+    }
+
+    @Test
+    fun treatsDatesBefore1990AsUnreadable() {
+        assertEquals(0L, parseDate("Thu, 1 Jan 1970 00:00:00 GMT"))
+        assertEquals(0L, parseDate("0025-06-10T04:00:00Z"))
+        assertEquals(0L, parseDate("10 Jun 0025 04:00:00 +0000"))
+        assertEquals(0L, parseDate("1 Jan 70 00:00:00 GMT"))
+        assertEquals(631152000000L, parseDate("1990-01-01T00:00:00Z"))
+    }
+
+    @Test
+    fun keepsOnlyWebEnclosures() {
+        fun item(url: String) = "<item><title>$url</title><enclosure url=\"$url\" type=\"audio/mpeg\"/></item>"
+        val xml = """<?xml version="1.0"?><rss version="2.0"><channel><title>S</title>""" +
+            item("file:///sdcard/Download/secret.mp3") +
+            item("content://com.example.provider/audio/1") +
+            item("javascript:alert(1)") +
+            item("/relative/ep.mp3") +
+            item("https://cdn.example.com/ep.mp3") +
+            item("http://cdn.example.com/ep2.mp3") +
+            "</channel></rss>"
+        val urls = FeedParser.parse(xml, "https://example.com/feed.xml").episodes.map { it.audioUrl }.sorted()
+        assertEquals(
+            listOf("https://cdn.example.com/ep.mp3", "http://cdn.example.com/ep2.mp3", "https://example.com/relative/ep.mp3").sorted(),
+            urls,
+        )
+    }
+
+    @Test
     fun parsesClocks() {
         assertEquals(3_723_000L, parseClock("1:02:03"))
         assertEquals(754_000L, parseClock("12:34"))
