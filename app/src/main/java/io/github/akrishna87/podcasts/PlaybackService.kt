@@ -90,10 +90,16 @@ class PlaybackService : MediaLibraryService() {
     private var lastTickPos = -1L
     private var lastChapter = -1
     private var syncing = false
+    /**
+     * Autoplay's pick, put in the player after the last episode of Up Next, so the player moves on
+     * to it by itself (gapless, and without stopping, which would drop the foreground service).
+     */
+    private var autoplayId: String? = null
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             Settings.SKIP_BACK, Settings.SKIP_FORWARD -> session?.setCustomLayout(skipButtons())
+            Settings.AUTOPLAY -> syncQueue()
             else -> applyEffects()
         }
     }
@@ -145,10 +151,19 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val previous = lastId
-                lastId = mediaItem?.mediaId
+                val id = mediaItem?.mediaId
+                lastId = id
                 lastChapter = -1
+                lastTickPos = -1
                 // The player moved on by itself: the one before is finished.
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && previous != null && previous != mediaItem?.mediaId) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && previous != null && previous != id) {
+                    // An "end of episode" timer set too late for the player to pause at the end.
+                    if (SleepTimer.endOfEpisode(this@PlaybackService)) fireSleepTimer()
+                    // The next episode starts where you left it (or past the show's intro), like the first.
+                    if (id != null) {
+                        val start = startPosition(id)
+                        if (start > 0) exo.seekTo(start)
+                    }
                     finished(previous)
                 }
                 applyEffects()
@@ -157,18 +172,31 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
+                    // The last episode ended: an "end of episode" timer goes off now, before
+                    // autoplay can start the next one (the player reports the end of the item after this).
+                    if (SleepTimer.endOfEpisode(this@PlaybackService)) fireSleepTimer()
                     exo.currentMediaItem?.mediaId?.let { finishCurrent(completed = true) }
                 }
                 if (playbackState == Player.STATE_READY) savePosition(notify = false)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // A minutes timer that ran out while paused is over: pressing play doesn't set it off.
+                if (playWhenReady) {
+                    val until = SleepTimer.until(this@PlaybackService)
+                    if (until > 0 && until <= System.currentTimeMillis()) SleepTimer.clear(this@PlaybackService)
+                }
                 // "End of episode" sleep timer: the player has just paused at the end.
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                     SleepTimer.fired(this@PlaybackService)
                     exo.pauseAtEndOfMediaItems = false
                     finishCurrent(completed = true)
                 }
+            }
+
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                // A jump (next chapter, skipping) isn't playback reaching the next chapter.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) lastChapter = -1
             }
 
             override fun onTracksChanged(tracks: Tracks) = readFileChapters(tracks)
@@ -233,6 +261,7 @@ class PlaybackService : MediaLibraryService() {
         try {
             val ids = lib.queue()
             if (ids.isEmpty()) {
+                autoplayId = null
                 if (exo.mediaItemCount > 0) {
                     savePosition(notify = false)
                     exo.stop()
@@ -241,6 +270,8 @@ class PlaybackService : MediaLibraryService() {
                 lib.consumePlayRequest()
                 return
             }
+            val autoplay = autoplayAfter(ids)
+            autoplayId = autoplay?.mediaId
             val current = exo.currentMediaItem?.mediaId
             if (current != ids[0]) {
                 // A different episode at the front: load the whole queue, starting where you left it.
@@ -254,7 +285,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 lastId = ids[0]
                 lastChapter = -1
-                exo.setMediaItems(items, 0, startPosition(ids[0]))
+                exo.setMediaItems(items + listOfNotNull(autoplay), 0, startPosition(ids[0]))
                 exo.prepare()
                 applyEffects()
                 if (lib.consumePlayRequest() || wasPlaying) exo.play() else exo.pause()
@@ -264,10 +295,12 @@ class PlaybackService : MediaLibraryService() {
             val index = exo.currentMediaItemIndex
             if (index > 0) exo.removeMediaItems(0, index)
             val have = (1 until exo.mediaItemCount).map { exo.getMediaItemAt(it).mediaId }
-            val want = ids.drop(1)
+            val want = ids.drop(1) + listOfNotNull(autoplay?.mediaId)
             if (have != want) {
                 if (exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
-                exo.addMediaItems(want.mapNotNull { id -> lib.episode(id)?.let { mediaItemFor(this, lib, it) } })
+                exo.addMediaItems(
+                    ids.drop(1).mapNotNull { id -> lib.episode(id)?.let { mediaItemFor(this, lib, it) } } + listOfNotNull(autoplay),
+                )
             }
             if (lib.consumePlayRequest()) {
                 if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
@@ -286,9 +319,18 @@ class PlaybackService : MediaLibraryService() {
         val pos = if (exo.currentMediaItem?.mediaId == ids[0]) exo.currentPosition else startPosition(ids[0])
         val items = ids.mapNotNull { id -> lib.episode(id)?.let { mediaItemFor(this, lib, it) } }
         if (items.isEmpty()) return
-        exo.setMediaItems(items, 0, pos)
+        val autoplay = autoplayAfter(ids)
+        autoplayId = autoplay?.mediaId
+        exo.setMediaItems(items + listOfNotNull(autoplay), 0, pos)
         exo.prepare()
         if (play) exo.play()
+    }
+
+    /** With autoplay on and only the episode playing now left in Up Next: the show's next one, to follow it. */
+    private fun autoplayAfter(ids: List<String>): MediaItem? {
+        if (ids.size != 1 || !Settings.autoplay(prefs)) return null
+        val next = lib.episode(ids[0])?.let { lib.nextUnplayed(it) } ?: return null
+        return mediaItemFor(this, lib, next)
     }
 
     /** Where to start an episode: where you left it, past the show's intro, or the start if you'd finished it. */
@@ -322,9 +364,11 @@ class PlaybackService : MediaLibraryService() {
         if (Settings.deletePlayed(prefs) && lib.state(id)?.downloaded == true && lib.bookmarks(id).isEmpty() && lib.state(id)?.starred != true) {
             Downloads.delete(this, lib, id)
         }
-        // Autoplay: with nothing left in Up Next, carry on with the show's next episode.
+        // Autoplay: with nothing left in Up Next, carry on with the show's next episode (the one
+        // the player has already moved on to, if it has).
         if (lib.queue().isEmpty() && Settings.autoplay(prefs)) {
-            lib.episode(id)?.let { lib.nextUnplayed(it) }?.let { next ->
+            val inPlayer = autoplayId?.takeIf { it == exo.currentMediaItem?.mediaId && lib.state(it)?.played != true }?.let { lib.episode(it) }
+            (inPlayer ?: lib.episode(id)?.let { lib.nextUnplayed(it) })?.let { next ->
                 if (SleepTimer.firedAt(this) < System.currentTimeMillis() - 2_000) lib.playNow(next, play = true)
                 else lib.playNow(next, play = false)
             }
@@ -385,6 +429,8 @@ class PlaybackService : MediaLibraryService() {
         val outro = (podcastId?.let { lib.entry(it)?.settings?.skipOutroSec } ?: 0) * 1000L
         if (playing && outro > 0 && duration > outro * 2 && pos >= duration - outro) {
             lib.addSkipped(duration - pos, item.mediaId)
+            // "End of episode" timer: this is the end, so pause first and the next one loads paused.
+            if (SleepTimer.endOfEpisode(this)) fireSleepTimer()
             finishCurrent(completed = true)
             return
         }
@@ -393,7 +439,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun sleepTick(id: String, pos: Long, playing: Boolean) {
-        val until = SleepTimer.until(this)
+        var until = SleepTimer.until(this)
+        if (until > 0 && !exo.playWhenReady && until <= System.currentTimeMillis()) {
+            // It ran out while paused: nothing to stop, so it's simply over (not "gone off").
+            SleepTimer.clear(this)
+            until = 0
+        }
         if (until > 0 && playing) {
             val left = until - System.currentTimeMillis()
             if (left <= 0) {
@@ -424,11 +475,19 @@ class PlaybackService : MediaLibraryService() {
         return e.chapters.ifEmpty { lib.state(id)?.fileChapters.orEmpty() }
     }
 
-    /** Pressing play within five minutes of the sleep timer going off sets it again. */
+    /** The "end of episode" timer goes off: pause here, and don't pause at the end of the next one. */
+    private fun fireSleepTimer() {
+        exo.pause()
+        SleepTimer.fired(this)
+        exo.pauseAtEndOfMediaItems = false
+        exo.volume = 1f
+    }
+
+    /** Pressing play within five minutes of a minutes sleep timer going off sets it again. */
     private fun maybeRestartSleepTimer() {
         if (SleepTimer.isOn(this)) return
         val fired = SleepTimer.firedAt(this)
-        val minutes = SleepTimer.lastMinutes(this)
+        val minutes = SleepTimer.firedMinutes(this)
         if (fired > 0 && minutes > 0 && System.currentTimeMillis() - fired < 5 * 60_000L) SleepTimer.set(this, minutes)
     }
 
@@ -719,16 +778,25 @@ class PlaybackService : MediaLibraryService() {
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items, 0, startPosition(episode.id)))
         }
 
-        /** A headphone/car "play" press after the app was closed picks up the episode you were on. */
+        /**
+         * A headphone/car/widget "play" press after the app was closed picks up the episode you were
+         * on: the front of Up Next or, with Up Next empty, the one you listened to last. Playing
+         * nothing here would leave the service started for the foreground without a notification.
+         */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (lib.queue().isEmpty()) {
+                (lib.inProgress().firstOrNull() ?: lib.history(limit = 1).firstOrNull())?.let { (e, _) -> lib.playNow(e, play = false) }
+            }
             val ids = lib.queue()
             val items = ids.mapNotNull { id -> lib.episode(id)?.let { mediaItemFor(this@PlaybackService, lib, it) } }
             if (items.isEmpty()) return Futures.immediateFailedFuture(UnsupportedOperationException("Nothing to resume"))
             lastId = items[0].mediaId
-            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items, 0, startPosition(items[0].mediaId)))
+            val autoplay = autoplayAfter(ids)
+            autoplayId = autoplay?.mediaId
+            return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items + listOfNotNull(autoplay), 0, startPosition(items[0].mediaId)))
         }
     }
 }
