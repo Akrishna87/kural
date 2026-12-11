@@ -9,9 +9,16 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import io.github.akrishna87.podcasts.feed.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
@@ -127,8 +134,15 @@ class AppUpdater(
         )
     }
 
-    /** Downloads [update], verifies it, and starts Android's installer. Throws IOException on failure. */
+    /**
+     * Downloads [update], verifies it, and starts Android's installer. Throws IOException on failure.
+     * Cancelling the caller stops the download and abandons the install session: nothing is committed.
+     */
     suspend fun downloadAndInstall(update: AppUpdate, onProgress: (Int) -> Unit = {}) = withContext(Dispatchers.IO) {
+        // Without a checksum there is no way to tell a damaged or substituted download from the real one.
+        val expectedSha256 = update.sha256?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw IOException("The update has no checksum, so it can't be verified")
+        clearInstallFailure()
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)     // refuse an APK for any other app
@@ -142,7 +156,13 @@ class AppUpdater(
         try {
             installer.openSession(id).use { session ->
                 val conn = open(update.apkUrl)
-                val total = conn.contentLengthLong.takeIf { it > 0 } ?: update.sizeBytes
+                // A blocking read doesn't notice cancellation; dropping the connection ends it.
+                val watcher = launch { try { awaitCancellation() } finally { conn.disconnect() } }
+                val served = conn.contentLengthLong
+                if (update.sizeBytes > 0 && served > 0 && served != update.sizeBytes) {
+                    throw IOException("The download is damaged (size does not match)")
+                }
+                val total = served.takeIf { it > 0 } ?: update.sizeBytes
                 val digest = MessageDigest.getInstance("SHA-256")
                 conn.inputStream.use { input ->
                     session.openWrite("update.apk", 0, if (total > 0) total else -1).use { out ->
@@ -150,8 +170,12 @@ class AppUpdater(
                         var done = 0L
                         var lastPercent = -1
                         while (true) {
+                            ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
+                            if (total > 0 && done + n > total) {
+                                throw IOException("The download is damaged (size does not match)")
+                            }
                             out.write(buffer, 0, n)
                             digest.update(buffer, 0, n)
                             done += n
@@ -160,11 +184,16 @@ class AppUpdater(
                                 if (percent != lastPercent) { lastPercent = percent; onProgress(percent) }
                             }
                         }
+                        ensureActive()
+                        if (total > 0 && done != total) {
+                            throw IOException("The download is incomplete (size does not match)")
+                        }
                         session.fsync(out)
                     }
                 }
+                watcher.cancel()                    // fully read; this only closes the connection
                 val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                if (update.sha256 != null && !actual.equals(update.sha256, ignoreCase = true)) {
+                if (!actual.equals(expectedSha256, ignoreCase = true)) {
                     throw IOException("The download is damaged (checksum does not match)")
                 }
                 val resultIntent = Intent(context, InstallResultReceiver::class.java).setPackage(context.packageName)
@@ -172,6 +201,7 @@ class AppUpdater(
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
                 val pending = PendingIntent.getBroadcast(context, id, resultIntent, flags)
+                ensureActive()                      // left the screen: don't install after all
                 session.commit(pending.intentSender)
             }
         } catch (e: Exception) {
@@ -190,8 +220,20 @@ class AppUpdater(
             if (responseCode != 200) throw IOException("HTTP $responseCode for $url")
         }
 
-    private companion object {
-        const val TAG = "AppUpdater"
+    companion object {
+        private const val TAG = "AppUpdater"
+
+        private val failure = MutableStateFlow<String?>(null)
+
+        /**
+         * Why Android's installer refused or stopped the last update, as a sentence fine to show
+         * the user; null while nothing failed. Set by [InstallResultReceiver].
+         */
+        val installFailure: StateFlow<String?> = failure.asStateFlow()
+
+        fun clearInstallFailure() { failure.value = null }
+
+        internal fun reportInstallFailure(reason: String) { failure.value = reason }
     }
 }
 
@@ -205,8 +247,25 @@ class InstallResultReceiver : BroadcastReceiver() {
                     context.startActivity(it)           // the system's "Do you want to update this app?" screen
                 }
             PackageInstaller.STATUS_SUCCESS -> Log.i("AppUpdater", "Update installed")
-            else -> Log.w("AppUpdater", "Update failed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+            else -> {
+                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                Log.w("AppUpdater", "Update failed ($status): ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+                val reason = explainFailure(status)
+                AppUpdater.reportInstallFailure(reason)
+                Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
+            }
         }
+    }
+
+    private fun explainFailure(status: Int): String = when (status) {
+        PackageInstaller.STATUS_FAILURE_ABORTED -> "The update was cancelled."
+        PackageInstaller.STATUS_FAILURE_STORAGE -> "The update wasn't installed: not enough storage space."
+        PackageInstaller.STATUS_FAILURE_CONFLICT,
+        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
+        PackageInstaller.STATUS_FAILURE_INVALID ->
+            "The update wasn't installed: Android says it doesn't fit the installed app."
+        PackageInstaller.STATUS_FAILURE_BLOCKED -> "The update wasn't installed: Android blocked it."
+        else -> "The update wasn't installed."
     }
 
     @Suppress("DEPRECATION")

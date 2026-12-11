@@ -575,6 +575,83 @@ adb shell dumpsys appwidget > "$OUT/appwidget.txt"
 grep -q "podcasts.PlayerWidget" "$OUT/appwidget.txt" || fail "the home-screen widget isn't registered with the launcher"
 echo "PASS: home-screen widget is available"
 
+echo "--- A feed link from another app asks before the feed is read"
+adb shell am start -W -a android.intent.action.VIEW -d "pcast://10.0.2.2:8000/not-followed.xml" -n "$PKG/.MainActivity" > /dev/null
+wait_for confirm-feed 'text="Open this feed\?"' 15 "a pcast:// link from another app opened without asking"
+grep -q '10\.0\.2\.2' "$OUT/confirm-feed.xml" || fail "the question doesn't say where the feed is"
+shot 17a-confirm-feed
+tap confirm-feed "Cancel" last
+sleep 1
+dump confirm-feed-gone
+grep -q 'text="Open this feed?"' "$OUT/confirm-feed-gone.xml" && fail "Cancel didn't close the question"
+echo "PASS: links from other apps ask before reading a feed"
+
+echo "--- Up Next: the next episode starts where you left it"
+# Episode One gets a saved place, Episode Two goes in front of it, plays to its end, and the player
+# moves on to Episode One by itself: it must carry on from the saved place, not from 0:00.
+now_title() { session; awk -v p="package=$PKG" 'index($0, p) { f = 1 } f && match($0, /description=[^,]*/) { print substr($0, RSTART + 12, RLENGTH - 12); exit }' "$OUT/session.txt"; }
+pause_now() {
+  adb shell input keyevent KEYCODE_MEDIA_PAUSE
+  for _ in $(seq 1 10); do playing || break; sleep 1; done
+  playing && fail "the media pause key didn't pause"
+  sleep 1
+}
+wait_playing() { # wait_playing <title>
+  for _ in $(seq 1 20); do playing && [ "$(now_title)" = "$1" ] && return 0; sleep 1; done
+  fail "'$1' didn't start playing (now: '$(now_title)')"
+}
+adb shell input keyevent KEYCODE_MEDIA_PAUSE
+sleep 1
+dump un-start
+tap un-start "Library" last
+sleep 2
+dump un-library
+tap un-library "Shows" exact
+wait_for un-shows 'text="Podwave Test Show"' 15 "the Library doesn't list the followed show"
+tap un-shows "Podwave Test Show"
+wait_for un-show 'content-desc="More for Episode One With Chapters"' 15 "the test show's page didn't open"
+# From the start: mark Episode One played (if it isn't), so playing it starts it from 0:00 and it can't end mid-test.
+tap un-show "More for Episode One With Chapters"
+sleep 1
+dump un-menu
+if grep -q 'text="Mark as played"' "$OUT/un-menu.xml"; then tap un-menu "Mark as played" exact; else adb shell input keyevent KEYCODE_BACK; fi
+sleep 2
+dump un-show2
+tap un-show2 "Play Episode One With Chapters" exact
+wait_playing "Episode One With Chapters"
+sleep 12
+pause_now
+P1=$(pos)
+[ "$(now_title)" = "Episode One With Chapters" ] || fail "Episode One stopped being the current episode"
+echo "Episode One paused at $P1 ms"
+[ -n "$P1" ] && [ "$P1" -ge 10000 ] || fail "Episode One didn't play long enough to test (position '$P1')"
+dump un-show3
+tap un-show3 "Play Episode Two Plain" exact
+wait_playing "Episode Two Plain"
+pause_now
+# Paused, skip to Episode Two's last second (skips stop a second short of the end).
+P2=0
+for _ in $(seq 1 10); do
+  adb shell input keyevent KEYCODE_MEDIA_FAST_FORWARD
+  sleep 1
+  P2=$(pos)
+  [ -n "$P2" ] && [ "$P2" -ge 110000 ] && break
+done
+[ "$(now_title)" = "Episode Two Plain" ] || fail "skipping forward left Episode Two (now: '$(now_title)')"
+[ -n "$P2" ] && [ "$P2" -ge 110000 ] || fail "couldn't skip to the end of Episode Two (position '$P2')"
+echo "Episode Two skipped to $P2 ms"
+adb shell input keyevent KEYCODE_MEDIA_PLAY
+moved=""
+for _ in $(seq 1 20); do sleep 1; [ "$(now_title)" = "Episode One With Chapters" ] && { moved=yes; break; }; done
+[ -n "$moved" ] || fail "the player didn't move on from Episode Two to Episode One (now: '$(now_title)')"
+sleep 2
+pause_now
+P3=$(pos)
+shot 15b-up-next-moved-on
+echo "Episode One after the player moved on to it: $P3 ms (it was left at $P1 ms)"
+[ -n "$P3" ] && [ "$P3" -ge $((P1 - 1000)) ] || fail "the next episode in Up Next started from the beginning ($P3 ms), not where it was left ($P1 ms)"
+echo "PASS: the next episode in Up Next carries on where you left it"
+
 echo "--- Backup and restore: back up to Download/Podwave, wipe the app (like a new phone), restore"
 BK=/sdcard/Download/Podwave
 scroll_to() { # scroll_to <dump name> <text>: scroll down until <text> is on screen, above the mini player
@@ -611,7 +688,7 @@ sleep 2
 # Settings is long (Appearance comes first), so the section's heading may scroll past before its buttons are low enough to tap.
 scroll_to bk-settings-head "BACKUP AND RESTORE"
 scroll_to bk-settings "Back up now"
-grep -q 'text="Automatic backup"' "$OUT/bk-settings.xml" || fail "Settings has no Automatic backup switch"
+cat "$OUT/bk-settings-head.xml" "$OUT/bk-settings.xml" | grep -q 'text="Automatic backup"' || fail "Settings has no Automatic backup switch"
 tap bk-settings "Back up now" exact
 shot 16-backup
 ok=""

@@ -2,6 +2,7 @@ package io.github.akrishna87.podcasts.feed
 
 import io.github.akrishna87.podcasts.data.objects
 import org.json.JSONObject
+import java.io.IOException
 
 /** A line of a transcript. Untimed transcripts (HTML, plain text) have [startMs] -1. */
 data class TranscriptLine(val startMs: Long, val endMs: Long, val speaker: String?, val text: String)
@@ -28,7 +29,17 @@ class Transcript(val lines: List<TranscriptLine>) {
  * plain text. Short timed pieces (often one word each) are joined into readable sentences.
  */
 object TranscriptParser {
-    fun parse(body: String, type: String): Transcript {
+    /**
+     * Throws IOException, never OutOfMemoryError, for a transcript too big to read: callers only
+     * expect ordinary failures.
+     */
+    fun parse(body: String, type: String): Transcript = try {
+        parseText(body, type)
+    } catch (e: OutOfMemoryError) {
+        throw IOException("The transcript is too large", e)
+    }
+
+    private fun parseText(body: String, type: String): Transcript {
         val t = type.lowercase()
         val trimmed = body.trimStart('﻿', ' ', '\n', '\r', '\t')
         val raw = when {

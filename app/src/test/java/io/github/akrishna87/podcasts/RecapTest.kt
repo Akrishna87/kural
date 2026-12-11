@@ -154,4 +154,88 @@ class RecapTest {
         again.resetStats()
         assertTrue(again.playLog().isEmpty())
     }
+
+    private fun sameRecap(a: Recap, b: Recap) {
+        assertEquals(a.ms, b.ms)
+        assertEquals(a.savedMs, b.savedMs)
+        assertEquals(a.skippedMs, b.skippedMs)
+        assertEquals(a.finished, b.finished)
+        assertEquals(a.episodes, b.episodes)
+        assertEquals(a.shows, b.shows)
+        assertEquals(a.daysListened, b.daysListened)
+        assertEquals(a.topShows, b.topShows)
+        assertEquals(a.topEpisodes, b.topEpisodes)
+        assertEquals(a.byWeekday, b.byWeekday)
+        assertEquals(a.byPart, b.byPart)
+    }
+
+    /** Three years of listening: a few episodes of a few shows, most days. */
+    private fun longLog(today: LocalDate): List<PlayDay> {
+        val out = ArrayList<PlayDay>()
+        var d = today.minusYears(3)
+        var i = 0
+        while (!d.isAfter(today)) {
+            if (i % 4 != 3) {
+                val show = "show${i % 3}"
+                out += day(d.toString(), show, "$show-e${(i / 9) % 7}", minutes = (i % 50).toLong(), hour = (i * 5) % 24)
+                    .copy(savedMs = i * 10L, skippedMs = i * 3L, finished = i % 11 == 0, episodeTitle = "Episode ${(i / 9) % 7} of $show")
+                if (i % 5 == 0) out += day(d.toString(), "show9", "show9-e${i % 4}", minutes = 12, hour = 21).copy(finished = i % 2 == 0)
+            }
+            d = d.plusDays(1)
+            i++
+        }
+        return out
+    }
+
+    @Test
+    fun oldDaysAreFoldedIntoMonthsWithTheSameRecap() {
+        val today = LocalDate.parse("2026-08-14")
+        val log = longLog(today)
+        val folded = PlayDay.fold(log, today)
+        val cutoff = LocalDate.parse("2025-07-01")
+        val oldDays = log.count { it.day.isBefore(cutoff) }
+        assertTrue("the old days should shrink: $oldDays -> ${folded.count { it.folded != null }}", folded.count { it.folded != null } < oldDays)
+        assertEquals(log.size - oldDays, folded.count { it.folded == null })
+        // Only days before July of last year are folded.
+        assertTrue(folded.filter { it.folded == null }.all { !it.day.isBefore(cutoff) })
+        assertTrue(folded.filter { it.folded != null }.all { it.day.isBefore(cutoff) })
+        // Folding again changes nothing.
+        assertTrue(PlayDay.fold(folded, today) === folded)
+        // And it all survives being saved.
+        val reread = folded.map { PlayDay.fromJson(org.json.JSONObject(it.toJson().toString())) }
+        assertEquals(folded, reread)
+        for (period in RecapPeriod.entries) {
+            for (seen in listOf(today, today.plusMonths(1), today.plusYears(1))) {
+                sameRecap(Recap.of(log, period, seen), Recap.of(reread, period, seen))
+            }
+        }
+        // Later, more of it folds, still the same.
+        val later = today.plusYears(1)
+        sameRecap(Recap.of(log, RecapPeriod.ALL_TIME, later), Recap.of(PlayDay.fold(reread, later), RecapPeriod.ALL_TIME, later))
+        sameRecap(Recap.of(log, RecapPeriod.THIS_YEAR, later), Recap.of(PlayDay.fold(reread, later), RecapPeriod.THIS_YEAR, later))
+    }
+
+    @Test
+    fun theLibraryFoldsItsOldPlayLog() {
+        val show = "https://example.com/feed"
+        val lib = Library(tmp.root, writer = null)
+        lib.storeFeed(ParsedFeed(Podcast(show, "Test Show"), listOf(ep(show, 2), ep(show, 1))), subscribe = true)
+        val e1 = ep(show, 1)
+        val e2 = ep(show, 2)
+        val first = LocalDate.now().minusYears(3).withDayOfMonth(1)
+        for (n in 0 until 40) {
+            val date = first.plusDays(n.toLong()).toString()
+            lib.addListening(show, wallMs = 60_000, audioMs = 75_000, episodeId = if (n % 2 == 0) e1.id else e2.id, at = at(date, 7 + n % 15))
+        }
+        val before = lib.playLog()
+        assertEquals(40, before.size)
+        // Today's listening folds the old days into months.
+        lib.addListening(show, wallMs = 60_000, audioMs = 60_000, episodeId = e1.id)
+        val after = lib.playLog()
+        assertTrue(after.size <= 5)
+        val all = before + after.last()
+        for (period in RecapPeriod.entries) sameRecap(Recap.of(all, period), Recap.of(after, period))
+        val again = Library(tmp.root, writer = null)
+        assertEquals(after, again.playLog())
+    }
 }

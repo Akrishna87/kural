@@ -111,6 +111,19 @@ class EqualiserEffects(context: Context, audioSession: Int) {
     }
 
     init {
+        // Bass boost on its own: some phones have it without an equaliser, or the other way round.
+        bassBoost = try {
+            BassBoost(0, audioSession).let { b ->
+                if (b.strengthSupported) {
+                    b
+                } else {
+                    b.release() // no strength control: of no use, and the native effect must not leak
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
         try {
             val eq = Equalizer(0, audioSession)
             equalizer = eq
@@ -119,11 +132,6 @@ class EqualiserEffects(context: Context, audioSession: Int) {
             val presets = (0 until eq.numberOfPresets.toInt()).map { p ->
                 eq.usePreset(p.toShort())
                 eq.getPresetName(p.toShort()) to (0 until bands).map { eq.getBandLevel(it.toShort()).toInt() }
-            }
-            bassBoost = try {
-                BassBoost(0, audioSession).takeIf { it.strengthSupported }
-            } catch (e: Exception) {
-                null
             }
             Equaliser.writeInfo(
                 prefs,
@@ -140,7 +148,7 @@ class EqualiserEffects(context: Context, audioSession: Int) {
             // Some phones (and emulators) have no equaliser effect.
             equalizer?.release()
             equalizer = null
-            Equaliser.writeInfo(prefs, Equaliser.Info(available = false))
+            Equaliser.writeInfo(prefs, Equaliser.Info(available = false, bassBoost = bassBoost != null))
         }
         applyChoice()
         prefs.registerOnSharedPreferenceChangeListener(listener)

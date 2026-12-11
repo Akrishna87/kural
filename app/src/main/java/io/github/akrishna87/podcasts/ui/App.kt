@@ -49,7 +49,9 @@ fun PodwaveApp(vm: PodcastViewModel) {
     val activity = LocalContext.current as? Activity
     val overLockScreen = Settings.lockScreenPlayer(vm.prefs()) && vm.currentId != null
     LaunchedEffect(overLockScreen) { activity?.showOverLockScreen(overLockScreen) }
-    val locked = overLockScreen && rememberPhoneLocked()
+    // Decided by the lock alone: when the episode goes away while locked, the screen stays blank
+    // (never the library) until the window stops showing over the lock screen.
+    val locked = rememberPhoneLocked()
     // Status-bar icons: light over dark screens (and the always-dark players), dark over light ones.
     val darkBars = Palette.isDark || locked || (vm.showPlayer && vm.currentId != null)
     LaunchedEffect(darkBars) {
@@ -58,7 +60,9 @@ fun PodwaveApp(vm: PodcastViewModel) {
         (activity as? ComponentActivity)?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
     if (locked) {
-        LockScreenPlayer(vm)
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (overLockScreen) LockScreenPlayer(vm)
+        }
         return
     }
     val snackbar = remember { SnackbarHostState() }
@@ -110,6 +114,7 @@ fun PodwaveApp(vm: PodcastViewModel) {
         ) {
             PlayerScreen(vm)
         }
+        vm.confirmFeed?.let { url -> ConfirmFeedDialog(vm, url) }
         SnackbarHost(
             snackbar,
             Modifier.align(Alignment.BottomCenter).padding(bottom = if (vm.showPlayer) navInset + 16.dp else bottomSpace - 8.dp),
@@ -234,4 +239,28 @@ private fun MiniPlayer(vm: PodcastViewModel) {
             Spacer(Modifier.height(3.dp))
         }
     }
+}
+
+/** A feed address another app sent: Podwave asks before reading it, since it could point anywhere. */
+@Composable
+private fun ConfirmFeedDialog(vm: PodcastViewModel, url: String) {
+    val host = remember(url) { runCatching { android.net.Uri.parse(url).host }.getOrNull().orEmpty().ifBlank { url } }
+    AlertDialog(
+        onDismissRequest = { vm.confirmFeed = null },
+        title = { Text("Open this feed?") },
+        text = {
+            Column {
+                Text("Another app asked Podwave to open a podcast feed from $host.")
+                Spacer(Modifier.height(8.dp))
+                Text(url, color = Palette.SubText, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                vm.confirmFeed = null
+                vm.openLink(url)
+            }) { Text("Open") }
+        },
+        dismissButton = { TextButton(onClick = { vm.confirmFeed = null }) { Text("Cancel") } },
+    )
 }

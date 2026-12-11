@@ -3,10 +3,18 @@ package io.github.akrishna87.podcasts.feed
 import io.github.akrishna87.podcasts.data.Chapter
 import io.github.akrishna87.podcasts.data.objects
 import org.json.JSONObject
+import java.io.IOException
 
 /** Podcasting 2.0 JSON chapters (application/json+chapters). */
 object ChaptersJson {
-    fun parse(json: String, baseUrl: String = ""): List<Chapter> {
+    /** Throws IOException, never OutOfMemoryError, for a chapters file too big to read. */
+    fun parse(json: String, baseUrl: String = ""): List<Chapter> = try {
+        parseJson(json, baseUrl)
+    } catch (e: OutOfMemoryError) {
+        throw IOException("The chapters file is too large", e)
+    }
+
+    private fun parseJson(json: String, baseUrl: String): List<Chapter> {
         val root = JSONObject(json)
         return root.optJSONArray("chapters").objects()
             // "toc": false marks silent chapters (pictures only), which aren't for the list.

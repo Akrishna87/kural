@@ -219,8 +219,16 @@ private val ZONES = mapOf(
     "BST" to "+0100", "CET" to "+0100", "CEST" to "+0200", "IST" to "+0530", "AEST" to "+1000", "AEDT" to "+1100",
 )
 
-/** Feed dates: RFC 822 as RSS asks, ISO 8601 as Atom uses, and the usual mistakes. 0 if unreadable. */
-fun parseDate(raw: String?): Long {
+/** 1990-01-01T00:00:00Z. Anything earlier is a misread date (year 25 AD from "25"), not a real episode. */
+private const val EARLIEST_DATE = 631_152_000_000L
+
+/**
+ * Feed dates: RFC 822 as RSS asks, ISO 8601 as Atom uses, and the usual mistakes. 0 if unreadable,
+ * or if it reads as earlier than 1990.
+ */
+fun parseDate(raw: String?): Long = parseDateRaw(raw).let { if (it < EARLIEST_DATE) 0 else it }
+
+private fun parseDateRaw(raw: String?): Long {
     if (raw.isNullOrBlank()) return 0
     var s = raw.trim().replace(Regex("\\s+"), " ")
     if (Regex("^\\d{4}-\\d{2}-\\d{2}").containsMatchIn(s)) {
@@ -236,6 +244,11 @@ fun parseDate(raw: String?): Long {
     s = s.replace(Regex("\\b(Sept|June|July|March|April)\\b")) { it.value.take(3) }
     s = s.replace(Regex("^(Tues|Thurs|Thur|Wednes|Satur|Sun|Mon|Fri)[a-z]*,?", RegexOption.IGNORE_CASE)) { m -> m.value.take(3) + "," }
     s = s.replace(",,", ",")
+    // RFC 822 allows two-digit years ("10 Jun 25"); as RFC 2822 says, 00-49 are 20xx and 50-99 are 19xx.
+    s = s.replace(Regex("^((?:[A-Za-z]{3},? )?\\d{1,2} [A-Za-z]{3}) (\\d{2})(?= |$)")) { m ->
+        val yy = m.groupValues[2].toInt()
+        "${m.groupValues[1]} ${if (yy < 50) 2000 + yy else 1900 + yy}"
+    }
     for (p in RFC822_PATTERNS) tryParse(s, p)?.let { return it }
     // Day name without a comma.
     val noDay = s.replace(Regex("^[A-Za-z]{3},? "), "")
@@ -284,6 +297,12 @@ fun formatBytes(bytes: Long): String = when {
 }
 
 fun urlEncode(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+/** True for an absolute http:// or https:// address. */
+fun isWebUrl(url: String): Boolean {
+    val u = url.trim()
+    return u.startsWith("https://", ignoreCase = true) || u.startsWith("http://", ignoreCase = true)
+}
 
 /** Resolves a possibly relative address against the page it came from. */
 fun resolveUrl(base: String, href: String): String = try {

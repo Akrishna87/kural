@@ -151,7 +151,7 @@ fun BookmarkRow(vm: PodcastViewModel, b: Bookmark, showEpisode: Boolean) {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More for this bookmark", tint = Palette.SubText) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 MenuItem("Edit note", Icons.Rounded.Edit) { editing = true; menu = false }
-                if (e != null) MenuItem("Share this moment", Icons.Rounded.Share) { context.startActivity(vm.shareIntent(e, b.positionMs)); menu = false }
+                if (e != null) MenuItem("Share this moment", Icons.Rounded.Share) { context.openOutside(vm.shareIntent(e, b.positionMs)); menu = false }
                 MenuItem("Delete", Icons.Rounded.DeleteOutline) { vm.removeBookmark(b.id); menu = false }
             }
         }
@@ -258,6 +258,10 @@ fun FilterScreen(vm: PodcastViewModel, filterId: String) {
 @Composable
 private fun FilterEditor(vm: PodcastViewModel, initial: EpisodeFilter, onDone: () -> Unit) {
     var f by remember { mutableStateOf(initial) }
+    // "All shows" is its own choice here: unticking the last show leaves no shows picked (and
+    // nothing to save) rather than quietly turning into every show.
+    var allShows by remember { mutableStateOf(initial.podcastIds.isEmpty()) }
+    val canSave = allShows || f.podcastIds.isNotEmpty()
     val isNew = vm.snap.filters.none { it.id == initial.id }
     AlertDialog(
         onDismissRequest = onDone,
@@ -277,8 +281,12 @@ private fun FilterEditor(vm: PodcastViewModel, initial: EpisodeFilter, onDone: (
                 ChipRow(listOf(0, 15, 30, 45, 60), f.maxMinutes, { if (it == 0) "Any" else "Under $it min" }, { f = f.copy(maxMinutes = it) }, Modifier.padding(vertical = 4.dp))
                 Spacer(Modifier.height(8.dp))
                 Text("Shows", style = MaterialTheme.typography.labelLarge)
-                Toggle("All shows I follow", f.podcastIds.isEmpty()) { all -> f = f.copy(podcastIds = if (all) emptyList() else vm.snap.shows.map { it.entry.id }) }
-                if (f.podcastIds.isNotEmpty()) {
+                Toggle("All shows I follow", allShows) { all ->
+                    allShows = all
+                    if (!all && f.podcastIds.isEmpty()) f = f.copy(podcastIds = vm.snap.shows.map { it.entry.id })
+                }
+                if (!allShows) {
+                    if (f.podcastIds.isEmpty()) Text("Pick at least one show", color = Palette.Coral, fontSize = 13.sp)
                     vm.snap.shows.forEach { row ->
                         val on = row.entry.id in f.podcastIds
                         Row(Modifier.fillMaxWidth().clickable {
@@ -293,7 +301,8 @@ private fun FilterEditor(vm: PodcastViewModel, initial: EpisodeFilter, onDone: (
         },
         confirmButton = {
             TextButton(
-                onClick = { vm.saveFilter(f.copy(name = f.name.ifBlank { "My filter" }, podcastIds = f.podcastIds)); onDone() },
+                onClick = { vm.saveFilter(f.copy(name = f.name.ifBlank { "My filter" }, podcastIds = if (allShows) emptyList() else f.podcastIds)); onDone() },
+                enabled = canSave,
             ) { Text("Save") }
         },
         dismissButton = {
