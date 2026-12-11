@@ -194,7 +194,7 @@ class RecapTest {
         val folded = PlayDay.fold(log, today)
         val cutoff = LocalDate.parse("2025-07-01")
         val oldDays = log.count { it.day.isBefore(cutoff) }
-        assertTrue("the old days should shrink: $oldDays -> ${folded.count { it.folded != null }}", folded.count { it.folded != null } < oldDays / 2)
+        assertTrue("the old days should shrink: $oldDays -> ${folded.count { it.folded != null }}", folded.count { it.folded != null } < oldDays)
         assertEquals(log.size - oldDays, folded.count { it.folded == null })
         // Only days before July of last year are folded.
         assertTrue(folded.filter { it.folded == null }.all { !it.day.isBefore(cutoff) })

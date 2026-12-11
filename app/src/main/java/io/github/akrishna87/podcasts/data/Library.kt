@@ -670,6 +670,8 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         queue.add(0, e.id)
         playRequested = play
         dirty("queue.json")
+        // A queued episode's state is saved even if empty (see snapshot): save it now it's queued.
+        dirty("states.json")
         changed(queueToo = true)
     }
 
@@ -681,6 +683,8 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         queue.remove(e.id)
         queue.add(if (queue.isEmpty()) 0 else 1, e.id)
         dirty("queue.json")
+        // A queued episode's state is saved even if empty (see snapshot): save it now it's queued.
+        dirty("states.json")
         changed(queueToo = true)
     }
 
@@ -690,6 +694,8 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         edit(e) { it.copy(isNew = false) }
         if (e.id !in queue) queue.add(e.id)
         dirty("queue.json")
+        // A queued episode's state is saved even if empty (see snapshot): save it now it's queued.
+        dirty("states.json")
         changed(queueToo = true)
     }
 
