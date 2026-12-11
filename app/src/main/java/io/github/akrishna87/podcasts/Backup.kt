@@ -60,15 +60,18 @@ object Backups {
         scope.launch { app.library().version.collect { request(app) } }
     }
 
-    /** Backs up a little after the last change, so a burst of changes is written once. */
-    fun request(context: Context, delayMs: Long = 10_000) {
+    /**
+     * Backs up a little after the last change, so a burst of changes is written once; [always]
+     * even with automatic backup off (after restoring, to move the backup into the folder restored from).
+     */
+    fun request(context: Context, delayMs: Long = 10_000, always: Boolean = false) {
         val app = context.applicationContext
-        if (!BackupStorage(app).autoBackup) return
+        if (!always && !BackupStorage(app).autoBackup) return
         synchronized(this) {
             job?.cancel()
             job = scope.launch {
                 delay(delayMs)
-                backUp(app, force = false)
+                backUp(app, force = always)
             }
         }
     }
@@ -132,17 +135,19 @@ object Backups {
                 where = "$where/${sub.name}"
             }
         }
-        val episodes: Map<String, Uri> by lazy {
+        val episodes: List<BackupFile.EpisodeFile> by lazy {
             docs.firstOrNull { it.isDir && it.name == "episodes" }?.let { dir ->
-                BackupStorage.list(context, tree, DocumentsContract.getDocumentId(dir.uri)).filter { !it.isDir }.associate { "episodes/${it.name}" to it.uri }
+                BackupStorage.list(context, tree, DocumentsContract.getDocumentId(dir.uri)).filter { !it.isDir }
+                    .map { d -> BackupFile.EpisodeFile(d.name, d.modified) { BackupStorage.readText(context, d.uri) } }
             }.orEmpty()
         }
-        // The backup itself first, then copies made next to it ("Podwave backup (1).json"), newest first.
+        // The newest backup by when it was made, whatever its name: after reinstalling, it may be
+        // a copy made next to an older one ("Podwave backup (1).json").
         val candidates = docs.filter { isMainFile(it) }
-            .sortedWith(compareByDescending<BackupStorage.Doc> { it.name == BackupFile.NAME }.thenByDescending { it.modified })
-        for (doc in candidates) {
-            val text = BackupStorage.readText(context, doc.uri) ?: continue
-            val contents = BackupFile.read(text) { name -> episodes[name]?.let { BackupStorage.readText(context, it) } } ?: continue
+            .mapNotNull { doc -> BackupStorage.readText(context, doc.uri)?.let { text -> BackupFile.createdMs(text)?.let { Triple(doc, text, it) } } }
+            .sortedWith(compareByDescending<Triple<BackupStorage.Doc, String, Long>> { it.third }.thenByDescending { it.first.modified })
+        for ((_, text, _) in candidates) {
+            val contents = BackupFile.read(text, episodes) ?: continue
             // Only the folder you picked can be written to; a backup found one level down is read-only.
             return RestorePlan(where, contents, adoptFolder = if (where == picked) tree else null)
         }
@@ -181,7 +186,7 @@ object Backups {
                     else "Restored " + (if (c.shows == 1) "1 show" else "${c.shows} shows") + ", Up Next and your settings",
                 )
             }
-            if (ok) request(app, delayMs = 2_000)
+            if (ok) request(app, delayMs = 2_000, always = true)
         }
     }
 

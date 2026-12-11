@@ -10,7 +10,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -181,5 +183,69 @@ class BackupTest {
         val other = library("phone2")
         other.importFiles(backup.library)
         assertEquals(2, other.subscriptions().size)
+    }
+
+    @Test
+    fun aRestoreThatCantBeSavedLeavesTheLibraryAsItWas() {
+        val backup = roundTrip(filled())
+        val dir = tmp.newFolder("phone2")
+        val lib = Library(dir, writer = null)
+        lib.storeFeed(ParsedFeed(Podcast("https://example.com/other.xml", "Other show"), listOf(ep("https://example.com/other.xml", 1))), subscribe = true)
+        lib.playNow(ep("https://example.com/other.xml", 1), play = false)
+        val files = dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.readText() }
+        dir.setWritable(false)
+        try {
+            assumeFalse("running as root: the folder stays writable", dir.canWrite() && File(dir, "probe").createNewFile())
+            assertThrows(Exception::class.java) { lib.importFiles(backup.library) }
+        } finally {
+            dir.setWritable(true)
+            File(dir, "probe").delete()
+        }
+        assertEquals(listOf("Other show"), lib.subscriptions().map { it.podcast.title })
+        assertEquals(files, dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.readText() })
+        assertEquals(listOf("Other show"), Library(dir, writer = null).subscriptions().map { it.podcast.title })
+    }
+
+    @Test
+    fun aRestoreCutShortIsUndoneOnTheNextStart() {
+        val dir = tmp.newFolder("phone2")
+        val lib = Library(dir, writer = null)
+        lib.storeFeed(ParsedFeed(Podcast(feedB, "Show B"), listOf(ep(feedB, 1))), subscribe = true)
+        // As if the app was killed while swapping in a backup: the old files set aside, half of
+        // the new ones moved in, the rest still in the staging folder.
+        val replaced = File(dir, ".replaced")
+        dir.walkTopDown().filter { it.isFile }.toList().forEach { f ->
+            val to = File(replaced, f.relativeTo(dir).path)
+            to.parentFile!!.mkdirs()
+            assertTrue(f.renameTo(to))
+        }
+        File(dir, "podcasts.json").writeText("[]")
+        File(dir, ".restore/episodes").mkdirs()
+        File(dir, ".restore/queue.json").writeText("[]")
+        val again = Library(dir, writer = null)
+        assertEquals(listOf("Show B"), again.subscriptions().map { it.podcast.title })
+        assertEquals(listOf(ep(feedB, 1).title), again.episodes(feedB).map { it.title })
+        assertFalse(replaced.exists())
+        assertFalse(File(dir, ".restore").exists())
+    }
+
+    @Test
+    fun episodeFilesSavedUnderAnotherNameAreFound() {
+        val lib = filled()
+        val files = BackupFile.write(BackupFile.Contents(5_000L, lib.exportFiles(), prefs))
+        val name = files.keys.first { it.startsWith("episodes/") }
+        val base = name.removePrefix("episodes/").removeSuffix(".json")
+        // After reinstalling, the backup's file was saved as "<hash> (1).json" next to an older one.
+        val stale = "[]"
+        val folder = files.filterKeys { it.startsWith("episodes/") && it != name }.map { (k, v) -> BackupFile.EpisodeFile(k.removePrefix("episodes/"), 1L) { v } } +
+            BackupFile.EpisodeFile("$base.json", 9L) { stale } +
+            BackupFile.EpisodeFile("$base (1).json", 2L) { files.getValue(name) }
+        val backup = BackupFile.read(files.getValue(BackupFile.NAME), folder)!!
+        assertEquals(files.getValue(name), backup.library[name])
+        assertEquals(5_000L, BackupFile.createdMs(files.getValue(BackupFile.NAME)))
+        assertNull(BackupFile.createdMs("{\"app\":\"Other\"}"))
+        // Without a recorded fingerprint (an older backup), the exact name comes first.
+        val old = org.json.JSONObject(files.getValue(BackupFile.NAME)).apply { remove("episodeHashes") }.toString()
+        assertEquals(stale, BackupFile.read(old, folder)!!.library[name])
     }
 }

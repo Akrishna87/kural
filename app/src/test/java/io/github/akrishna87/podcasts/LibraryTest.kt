@@ -204,4 +204,67 @@ class LibraryTest {
         assertEquals(1318, categoryNamed("Technology")?.id)
         assertNull(categoryNamed("Underwater basket weaving"))
     }
+
+    @Test
+    fun aQueuedEpisodeTheFeedDroppedStaysInUpNext() {
+        val lib = library()
+        lib.storeFeed(ParsedFeed(podcast, listOf(ep(3), ep(2), ep(1))), subscribe = true)
+        // Queued but never started: its state is empty.
+        lib.playLast(ep(1))
+        lib.playLast(ep(2))
+        assertTrue(lib.state(ep(1).id)!!.isEmpty)
+        lib.storeFeed(ParsedFeed(podcast, listOf(ep(4), ep(3))))
+        assertEquals(ep(1).id, lib.current()?.id)
+        assertEquals(listOf(ep(1).id, ep(2).id), lib.queueEpisodes().map { it.id })
+        val again = library()
+        assertEquals(listOf(ep(1).id, ep(2).id), again.queueEpisodes().map { it.id })
+    }
+
+    @Test
+    fun savedEpisodesTheFeedDroppedAreKeptBeyondTheHistoryLimit() {
+        val lib = library()
+        val all = (300 downTo 1).map { ep(it) }
+        lib.storeFeed(ParsedFeed(podcast, all), subscribe = true)
+        lib.updateState(ep(1)) { it.copy(starred = true) }
+        lib.updateState(ep(2)) { it.copy(downloaded = true) }
+        lib.updateState(ep(3)) { it.copy(downloadId = 7) }
+        lib.addBookmark(ep(4), 1_000, "")
+        lib.playLast(ep(5))
+        // Played after the saved ones, so the newest 200 of these fill the history.
+        for (n in 6..300) lib.updateState(ep(n)) { it.copy(played = true) }
+        lib.storeFeed(ParsedFeed(podcast, listOf(ep(301))))
+        val ids = lib.episodes(feedUrl).map { it.id }.toSet()
+        for (n in 1..5) assertTrue("episode $n should be kept", ep(n).id in ids)
+        // The feed's own, the five saved ones and 200 more of the history.
+        assertEquals(1 + 5 + 200, ids.size)
+        assertEquals(ep(5).id, lib.current()?.id)
+        assertEquals(listOf(ep(2).id), lib.downloads().filter { it.second.downloaded }.map { it.first.id })
+    }
+
+    @Test
+    fun flushingFromOtherThreadsLosesNothing() {
+        val writer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+        val lib = Library(tmp.root, writer)
+        lib.storeFeed(ParsedFeed(podcast, listOf(ep(2), ep(1))), subscribe = true)
+        lib.playNow(ep(1), play = false)
+        val threads = (0 until 4).map { t ->
+            Thread {
+                for (i in 1..300) {
+                    lib.savePosition(ep(1).id, (t * 1_000L + i) * 1_000, 3_600_000)
+                    if (i % 3 == 0) lib.flush()
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        lib.savePosition(ep(1).id, 42_000, 3_600_000)
+        lib.flush()
+        writer.shutdown()
+        assertTrue(writer.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
+        val again = library()
+        assertEquals(42_000L, again.state(ep(1).id)?.positionMs)
+        assertEquals(listOf(ep(1).id), again.queue())
+        assertTrue(java.io.File(tmp.root, "states.json").isFile)
+        assertTrue(tmp.root.walkTopDown().none { it.name.endsWith(".tmp") })
+    }
 }

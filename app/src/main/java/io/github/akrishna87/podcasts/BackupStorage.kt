@@ -1,6 +1,7 @@
 package io.github.akrishna87.podcasts
 
 import android.Manifest
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -82,6 +83,9 @@ class BackupStorage(context: Context) {
                 hashes.remove(path)
                 uris.remove(path)
             }
+            // Now that the backup is safely in the folder restored from, remove the copy made
+            // in Download/Podwave before (unless that is the very same folder).
+            if (tree != null) removeStale(tree)
             prefs.edit()
                 .putString(KEY_HASHES, hashes.toString())
                 .putString(KEY_URIS, uris.toString())
@@ -101,8 +105,9 @@ class BackupStorage(context: Context) {
 
     /**
      * Uses [newTree] (a folder you restored from) for backups from now on. Files this app made in
-     * Download/Podwave before (e.g. after following a show on a fresh install) are removed, so
-     * only one backup is left.
+     * Download/Podwave before (e.g. after following a show on a fresh install) are removed once
+     * the next backup has been written into [newTree] (see [removeStale]), so only one backup is
+     * left; nothing inside [newTree] is ever removed, as it may be the same folder.
      */
     fun adopt(newTree: Uri) {
         try {
@@ -123,35 +128,87 @@ class BackupStorage(context: Context) {
                 // already gone
             }
         }
+        val stale = JSONObject(prefs.getString(KEY_STALE, "{}") ?: "{}")
         if (old == null) {
             val uris = JSONObject(prefs.getString(KEY_URIS, "{}") ?: "{}")
-            uris.keys().forEach { k ->
-                val made = uris.getString(k)
-                if (Build.VERSION.SDK_INT >= 29) deleteQuietly(Uri.parse(made)) else File(made).delete()
+            uris.keys().forEach { k -> stale.put(k, uris.getString(k)) }
+        }
+        prefs.edit().putString(KEY_TREE, newTree.toString()).remove(KEY_HASHES).remove(KEY_URIS).putString(KEY_STALE, stale.toString()).apply()
+    }
+
+    /**
+     * Removes the files this app made in Download/Podwave before adopting [tree], except those
+     * inside [tree] itself (restoring from Download/Podwave adopts the folder they're in). Called
+     * only after a backup was written into [tree].
+     */
+    private fun removeStale(tree: Uri) {
+        val stale = JSONObject(prefs.getString(KEY_STALE, "{}") ?: "{}")
+        if (stale.length() == 0) return
+        // Where the folder is on the phone ("Download/Podwave"); if that can't be told, keep everything.
+        val inside = treePath(tree)
+        if (inside != null) {
+            stale.keys().forEach { k ->
+                val made = stale.getString(k)
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val uri = Uri.parse(made)
+                    val where = mediaPath(uri)
+                    if (where != null && !isWithin(where, inside)) deleteQuietly(uri)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+                    val path = File(made).absolutePath
+                    if (path.startsWith("$root/") && !isWithin(path.removePrefix("$root/"), inside)) File(made).delete()
+                }
             }
         }
-        prefs.edit().putString(KEY_TREE, newTree.toString()).remove(KEY_HASHES).remove(KEY_URIS).apply()
+        prefs.edit().remove(KEY_STALE).apply()
     }
+
+    /** The folder [tree] is, relative to the phone's main storage ("Download/Podwave"), or null if it's elsewhere. */
+    private fun treePath(tree: Uri): String? {
+        if (tree.authority != EXTERNAL_STORAGE) return null
+        val docId = DocumentsContract.getTreeDocumentId(tree)
+        if (docId.substringBefore(':') != "primary") return null
+        return docId.substringAfter(':', "").trim('/')
+    }
+
+    /** The folder a media library file is in ("Download/Podwave/episodes"), or null if it's gone. */
+    @RequiresApi(29)
+    private fun mediaPath(uri: Uri): String? = try {
+        app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0).orEmpty().trim('/') + "/" + c.getString(1).orEmpty() else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun isWithin(path: String, folder: String): Boolean =
+        folder.isEmpty() || path.trim('/').let { it.equals(folder, ignoreCase = true) || it.startsWith("$folder/", ignoreCase = true) }
 
     // ----- Writing -----
 
     @RequiresApi(29)
     private fun writeToDownloads(path: String, bytes: ByteArray, existing: String?): String {
         val resolver = app.contentResolver
-        if (existing != null) {
+        val name = path.substringAfterLast('/')
+        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/" + path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        // The file written last time, else one of ours already there under that name (we only
+        // see our own), rather than a "(1)" copy next to it.
+        for (candidate in listOfNotNull(existing, findOwn(collection, relativePath, name)).distinct()) {
             try {
-                resolver.openOutputStream(Uri.parse(existing), "wt")?.use { it.write(bytes) }?.let { return existing }
+                resolver.openOutputStream(Uri.parse(candidate), "wt")?.use { it.write(bytes) }?.let { return candidate }
             } catch (e: Exception) {
                 // deleted, or made by an earlier install: write a new one
             }
         }
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, path.substringAfterLast('/'))
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, MIME)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/" + path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" })
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+        val uri = resolver.insert(collection, values)
             ?: throw IllegalStateException("Couldn't save the backup")
         try {
             resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw IllegalStateException("Couldn't save the backup")
@@ -161,6 +218,20 @@ class BackupStorage(context: Context) {
             throw e
         }
         return uri.toString()
+    }
+
+    /** A file of this app's named [name] in [relativePath] of the media library, if there is one. */
+    @RequiresApi(29)
+    private fun findOwn(collection: Uri, relativePath: String, name: String): String? = try {
+        app.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+            arrayOf(relativePath, name),
+            null,
+        )?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(collection, c.getLong(0)).toString() else null }
+    } catch (e: Exception) {
+        null
     }
 
     @Suppress("DEPRECATION")
@@ -242,6 +313,8 @@ class BackupStorage(context: Context) {
         private const val KEY_TREE = "tree"
         private const val KEY_HASHES = "hashes"
         private const val KEY_URIS = "uris"
+        /** Files made in Download/Podwave before restoring from a folder, removed after the next backup there. */
+        private const val KEY_STALE = "stale"
         private const val KEY_LAST_AT = "last_at"
         private const val KEY_ERROR = "error"
         private const val EXTERNAL_STORAGE = "com.android.externalstorage.documents"
