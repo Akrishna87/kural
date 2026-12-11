@@ -6,8 +6,15 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -39,6 +46,10 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         private const val MAX_HISTORY = 200
         private const val MAX_HITS = 100
         private const val PLAYS = "plays.json"
+        /** Where a restore writes the backup's files before swapping them in. */
+        private const val STAGING = ".restore"
+        /** Where the files a restore replaces wait until the swap is done. */
+        private const val REPLACED = ".replaced"
 
         /** The library's files apart from each show's episodes ("episodes/<hash>.json"). */
         val BACKUP_FILES = listOf("podcasts.json", "states.json", "queue.json", "bookmarks.json", "filters.json", "alerts.json", "stats.json", PLAYS)
@@ -72,6 +83,18 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
 
     private val pending = HashSet<String>()
 
+    /**
+     * Held while files are written, so two threads (the writer, and [flush] from the player)
+     * never write the same file at once. Taken after `this`, never the other way round.
+     */
+    private val ioLock = Any()
+    /** Numbers each copy of a file's text (under `this`), so an older copy never overwrites a newer one. */
+    private var seq = 0L
+    /** The newest copy written of each file (under [ioLock]). */
+    private val written = HashMap<String, Long>()
+    /** Copies taken before this (the last restore) are never written (under [ioLock]). */
+    private var barrier = 0L
+
     init {
         load()
     }
@@ -79,6 +102,7 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
     /** Reads everything from [dir]. */
     private fun load() {
         dir.mkdirs()
+        recoverRestore()
         File(dir, "episodes").mkdirs()
         readArray("podcasts.json")?.objects()?.forEach { o ->
             runCatching { PodcastEntry.fromJson(o) }.getOrNull()?.let { podcasts[it.id] = it }
@@ -95,6 +119,7 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         }
         readObject("stats.json")?.let { stats = Stats.fromJson(it) }
         readArray(PLAYS)?.objects()?.forEach { o -> runCatching { PlayDay.fromJson(o) }.getOrNull()?.let { plays[it.key] = it } }
+        foldPlays(LocalDate.now())
         if (filters.isEmpty() && !File(dir, "filters.json").exists()) {
             filters += EpisodeFilter("new-this-week", "New this week", maxAgeDays = 7)
             filters += EpisodeFilter("short", "Under 30 minutes", maxMinutes = 30)
@@ -127,27 +152,57 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
     }
 
     private fun write(name: String) {
-        val text = synchronized(this) {
+        var log: List<PlayDay>? = null
+        var n = 0L
+        var text = synchronized(this) {
             pending.remove(name)
-            snapshot(name)
-        } ?: return
-        writeFile(name, text)
+            n = ++seq
+            // The play log is the biggest file and saved while playing: copy it here, write it out below.
+            if (name == PLAYS) {
+                log = plays.values.toList()
+                null
+            } else {
+                snapshot(name)
+            }
+        }
+        log?.let { text = playsJson(it) }
+        val t = text ?: return
+        synchronized(ioLock) {
+            if (n < barrier || n < (written[name] ?: 0L)) return // a newer copy is already saved
+            try {
+                writeFile(dir, name, t)
+                written[name] = n
+            } catch (e: Exception) {
+                // Kept in memory; saved with the next change.
+            }
+        }
     }
 
-    private fun writeFile(name: String, text: String) {
-        val f = File(dir, name)
+    /** Writes [text] to [name] in [base] through a temporary file; throws if it couldn't be saved. */
+    private fun writeFile(base: File, name: String, text: String) {
+        val f = File(base, name)
         f.parentFile?.mkdirs()
         val tmp = File(f.path + ".tmp")
         try {
             tmp.writeText(text)
-            if (!tmp.renameTo(f)) {
-                f.delete()
-                tmp.renameTo(f)
-            }
+            moveFile(tmp, f)
         } catch (e: Exception) {
             tmp.delete()
+            throw e
         }
     }
+
+    /** Moves [from] over [to], in one step where the file system allows; [to] is never deleted first. */
+    private fun moveFile(from: File, to: File) {
+        to.parentFile?.mkdirs()
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun playsJson(log: List<PlayDay>): String = JSONArray().also { a -> log.forEach { a.put(it.toJson()) } }.toString()
 
     private fun snapshot(name: String): String? = when {
         name == "podcasts.json" -> JSONArray().also { a -> podcasts.values.forEach { a.put(it.toJson()) } }.toString()
@@ -161,7 +216,7 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
             .put("hits", JSONArray().also { a -> hits.forEach { a.put(it.toJson()) } })
             .toString()
         name == "stats.json" -> stats.toJson().toString()
-        name == PLAYS -> JSONArray().also { a -> plays.values.forEach { a.put(it.toJson()) } }.toString()
+        name == PLAYS -> playsJson(plays.values.toList())
         name.startsWith("episodes/") -> {
             val id = podcasts.keys.firstOrNull { episodesFile(it) == name }
             val list = id?.let { episodeLists[it] }
@@ -170,7 +225,7 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         else -> null
     }
 
-    /** Writes everything waiting to be saved now (when the player service stops). */
+    /** Writes everything waiting to be saved now (when the player service stops). Safe from any thread. */
     fun flush() {
         val names = synchronized(this) { pending.toList() }
         names.forEach { write(it) }
@@ -181,7 +236,15 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
     /** Runs [task] on the writer thread (after the writes already waiting), or here without one. */
     private fun onWriter(task: () -> Unit) {
         val w = writer
-        if (w == null) task() else w.submit(Runnable { task() }).get()
+        if (w == null) {
+            task()
+            return
+        }
+        try {
+            w.submit(Callable { task() }).get()
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
     }
 
     /**
@@ -200,14 +263,18 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
      * Replaces everything with [files] (from [exportFiles], e.g. on another phone) and reads it
      * again; files with other names are ignored. Downloads aren't in a backup: an episode stays
      * downloaded only if [keepDownload] says its audio is still on this phone.
+     *
+     * Throws if the backup's files couldn't all be saved; the library is then left as it was.
      */
     fun importFiles(files: Map<String, String>, keepDownload: (episodeId: String) -> Boolean = { false }) {
         onWriter {
             synchronized(this) {
+                synchronized(ioLock) {
+                    replaceFiles(files.filterKeys { isBackupFile(it) })
+                    // Copies of the old library still waiting to be written are now stale.
+                    barrier = ++seq
+                }
                 pending.clear()
-                BACKUP_FILES.forEach { File(dir, it).delete() }
-                File(dir, "episodes").listFiles()?.forEach { it.delete() }
-                for ((name, text) in files) if (isBackupFile(name)) writeFile(name, text)
                 podcasts.clear()
                 episodeLists.clear()
                 episodeIndex.clear()
@@ -228,10 +295,71 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
                         fixed = true
                     }
                 }
-                if (fixed) snapshot("states.json")?.let { writeFile("states.json", it) }
+                if (fixed) dirty("states.json")
                 changed(queueToo = true)
             }
         }
+    }
+
+    /**
+     * Swaps the library's files for [files]: they're written to a staging folder and checked
+     * first, then moved in, with the old files set aside until that's done (and put back if it
+     * fails, here or in [recoverRestore] after a crash).
+     */
+    private fun replaceFiles(files: Map<String, String>) {
+        val staging = File(dir, STAGING)
+        val replaced = File(dir, REPLACED)
+        staging.deleteRecursively()
+        replaced.deleteRecursively()
+        try {
+            for ((name, text) in files) {
+                writeFile(staging, name, text)
+                if (File(staging, name).readText() != text) throw IOException("Couldn't save $name")
+            }
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
+        val current = currentFiles()
+        val movedIn = ArrayList<String>()
+        try {
+            if (!replaced.mkdirs()) throw IOException("Couldn't set the library aside")
+            for (name in current) moveFile(File(dir, name), File(replaced, name))
+            for (name in files.keys) {
+                moveFile(File(staging, name), File(dir, name))
+                movedIn += name
+            }
+        } catch (e: Exception) {
+            movedIn.forEach { File(dir, it).delete() }
+            current.forEach { name -> File(replaced, name).takeIf { it.exists() }?.let { moveFile(it, File(dir, name)) } }
+            staging.deleteRecursively()
+            replaced.deleteRecursively()
+            throw e
+        }
+        // Staging goes first: while both are there, the swap is unfinished.
+        staging.deleteRecursively()
+        replaced.deleteRecursively()
+    }
+
+    /** The library's files on disk, as names relative to [dir]. */
+    private fun currentFiles(): List<String> =
+        BACKUP_FILES.filter { File(dir, it).isFile } +
+            File(dir, "episodes").listFiles()?.filter { it.isFile }?.map { "episodes/${it.name}" }.orEmpty()
+
+    /** Finishes after a restore that was cut short (the app was killed): the old library comes back. */
+    private fun recoverRestore() {
+        val staging = File(dir, STAGING)
+        val replaced = File(dir, REPLACED)
+        try {
+            if (replaced.isDirectory && staging.isDirectory) {
+                currentFiles().forEach { File(dir, it).delete() }
+                replaced.walkTopDown().filter { it.isFile }.forEach { f -> moveFile(f, File(dir, f.relativeTo(replaced).path)) }
+            }
+        } catch (e: Exception) {
+            // Whatever's in place is read.
+        }
+        staging.deleteRecursively()
+        replaced.deleteRecursively()
     }
 
     private fun changed(queueToo: Boolean = false) {
@@ -289,9 +417,16 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         val known = before.mapTo(HashSet()) { it.id }
         val fresh = feed.episodes
         val freshIds = fresh.mapTo(HashSet()) { it.id }
-        // Keep older episodes the feed dropped if you've done something with them.
-        val kept = before.filter { it.id !in freshIds && (states[it.id]?.isEmpty == false || bookmarks.any { b -> b.episodeId == it.id }) }
-            .take(MAX_HISTORY)
+        // Keep older episodes the feed dropped if you've done something with them. Ones you've
+        // starred, downloaded, bookmarked or queued are always kept (so Up Next and saved audio
+        // never point at a vanished episode); only the rest are capped.
+        val bookmarked = bookmarks.mapTo(HashSet()) { it.episodeId }
+        val queued = queue.toHashSet()
+        fun precious(e: Episode): Boolean = e.id in queued || e.id in bookmarked ||
+            states[e.id]?.let { it.starred || it.downloaded || it.downloadId != 0L } == true
+        val dropped = before.filter { it.id !in freshIds }
+        val capped = dropped.filter { !precious(it) && states[it.id]?.isEmpty == false }.take(MAX_HISTORY).mapTo(HashSet()) { it.id }
+        val kept = dropped.filter { precious(it) || it.id in capped }
         // Keep chapters found earlier if the feed's copy has none.
         val merged = fresh.map { e ->
             val prev = before.firstOrNull { it.id == e.id }
@@ -796,6 +931,7 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
     private fun logPlay(podcastId: String, episodeId: String, at: ZonedDateTime = ZonedDateTime.now(), change: (PlayDay) -> PlayDay) {
         val day = at.toLocalDate()
         val key = PlayDay.keyOf(day, episodeId)
+        if (key !in plays) foldPlays(day)
         val before = plays[key] ?: PlayDay(
             day = day,
             podcastId = podcastId,
@@ -806,6 +942,16 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
         plays[key] = change(before)
         // Saved less often than the rest: it's written every half second while playing.
         dirty(PLAYS, delayMs = 10_000)
+    }
+
+    /** Folds days long gone into one entry per episode per month (see [PlayDay.fold]), so the log stays small. */
+    private fun foldPlays(today: LocalDate) {
+        val log = plays.values.toList()
+        val folded = PlayDay.fold(log, today)
+        if (folded === log) return
+        plays.clear()
+        folded.forEach { plays[it.key] = it }
+        dirty(PLAYS)
     }
 
     @Synchronized
