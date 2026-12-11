@@ -688,7 +688,7 @@ sleep 2
 # Settings is long (Appearance comes first), so the section's heading may scroll past before its buttons are low enough to tap.
 scroll_to bk-settings-head "BACKUP AND RESTORE"
 scroll_to bk-settings "Back up now"
-grep -q 'text="Automatic backup"' "$OUT/bk-settings.xml" || fail "Settings has no Automatic backup switch"
+cat "$OUT/bk-settings-head.xml" "$OUT/bk-settings.xml" | grep -q 'text="Automatic backup"' || fail "Settings has no Automatic backup switch"
 tap bk-settings "Back up now" exact
 shot 16-backup
 ok=""
