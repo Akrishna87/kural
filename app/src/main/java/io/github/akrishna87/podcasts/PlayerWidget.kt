@@ -256,12 +256,26 @@ class WidgetActionReceiver : BroadcastReceiver() {
             return
         }
         when (intent.action) {
-            // Nothing running: "play" picks up the front of Up Next, as a headphone press would.
+            // Nothing running: "play" picks up the front of Up Next (or the episode you heard last),
+            // as a headphone press would. With nothing to play, the player isn't started at all: it
+            // would be started for the foreground with nothing to show, and Android stops the app for that.
             PlayerWidget.ACTION_PLAY_PAUSE -> {
-                val press = Intent(Intent.ACTION_MEDIA_BUTTON)
-                    .setComponent(ComponentName(context, MediaButtonReceiver::class.java))
-                    .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                MediaButtonReceiver().onReceive(context, press)
+                val app = context.applicationContext
+                val pending = goAsync()
+                PlayerWidget.worker.execute {
+                    try {
+                        if (hasSomethingToPlay(app)) {
+                            val press = Intent(Intent.ACTION_MEDIA_BUTTON)
+                                .setComponent(ComponentName(context, MediaButtonReceiver::class.java))
+                                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+                            MediaButtonReceiver().onReceive(context, press)
+                        }
+                    } catch (e: Exception) {
+                        // the player couldn't be started; nothing more to do from a widget
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
             // Nothing running: move your saved place, so the episode starts there when you press play.
             PlayerWidget.ACTION_BACK, PlayerWidget.ACTION_FORWARD -> {
@@ -279,6 +293,12 @@ class WidgetActionReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+
+    /** What the player would resume (see PlaybackService's onPlaybackResumption): Up Next, or an episode you've listened to. */
+    private fun hasSomethingToPlay(app: Context): Boolean {
+        val lib = app.library()
+        return lib.queue().isNotEmpty() || lib.inProgress().isNotEmpty() || lib.history(limit = 1).isNotEmpty()
     }
 
     private fun nudge(app: Context, back: Boolean) {

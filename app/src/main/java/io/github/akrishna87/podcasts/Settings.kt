@@ -77,6 +77,9 @@ object SleepTimer {
 
     fun firedAt(context: Context): Long = prefs(context).getLong("fired", 0L)
 
+    /** The length of the timer that last went off, if it was a minutes timer; 0 after "end of episode" or "end of chapter". */
+    fun firedMinutes(context: Context): Int = prefs(context).getInt("fired_minutes", 0)
+
     const val END_OF_EPISODE = -1
     const val END_OF_CHAPTER = -2
 
@@ -98,11 +101,18 @@ object SleepTimer {
         prefs(context).edit().putLong("until", until + minutes * 60_000L).apply()
     }
 
-    /** The timer went off: clear it, remembering when, for the "play again to restart" grace period. */
+    /**
+     * The timer went off: clear it, remembering when and which kind, for the "play again to restart"
+     * grace period. Does nothing if no timer is set (it already went off).
+     */
     fun fired(context: Context) {
-        prefs(context).edit()
+        val p = prefs(context)
+        if (!isOn(context)) return
+        val minutes = if (p.getLong("until", 0L) > 0) lastMinutes(context) else 0
+        p.edit()
             .putLong("until", 0L).putBoolean("eoe", false).putBoolean("eoc", false)
             .putLong("fired", System.currentTimeMillis())
+            .putInt("fired_minutes", minutes)
             .apply()
     }
 
