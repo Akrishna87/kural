@@ -12,6 +12,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.akrishna87.podcasts.Clips
 import io.github.akrishna87.podcasts.PodcastViewModel
 import io.github.akrishna87.podcasts.data.Episode
@@ -25,6 +27,7 @@ import io.github.akrishna87.podcasts.feed.formatClock
 @Composable
 fun ClipDialog(vm: PodcastViewModel, e: Episode, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val show = vm.podcastTitle(e.podcastId)
     val duration = vm.durationMs.takeIf { it > 0 } ?: (e.durationSec * 1000)
     val first = remember { Clips.defaultRange(vm.positionMs, duration) }
@@ -56,7 +59,14 @@ fun ClipDialog(vm: PodcastViewModel, e: Episode, onDismiss: () -> Unit) {
             kotlinx.coroutines.delay(200)
         }
     }
-    DisposableEffect(Unit) { onDispose { if (previewing) vm.stopPreview() } }
+    // A clip still being made when the dialog goes (the player closed, the phone locked) is
+    // thrown away, so it can't pop up a share sheet later over whatever is on screen then.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (previewing) vm.stopPreview()
+            vm.cancelClip()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (making == null) onDismiss() },
@@ -118,7 +128,13 @@ fun ClipDialog(vm: PodcastViewModel, e: Episode, onDismiss: () -> Unit) {
                 TextButton(
                     onClick = {
                         vm.makeClip(e, start, end) {
-                            context.startActivity(Clips.shareIntent(context, it, e, show, start))
+                            // Only runs while this dialog is still there, so the context is the activity showing it.
+                            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                context.openOutside(Clips.shareIntent(context, it, e, show, start))
+                            } else {
+                                it.delete()
+                                vm.say("The clip was ready while Podwave was in the background. Share it again from the player.")
+                            }
                             onDismiss()
                         }
                     },

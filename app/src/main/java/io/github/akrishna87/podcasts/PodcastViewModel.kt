@@ -56,6 +56,7 @@ import io.github.akrishna87.podcasts.feed.Transcript
 import io.github.akrishna87.podcasts.feed.TranscriptParser
 import io.github.akrishna87.podcasts.feed.formatClock
 import io.github.akrishna87.podcasts.feed.indexAt
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -386,6 +387,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Plays an episode from [ms] (a bookmark, a timestamp in the notes, a chapter). */
     fun playAt(e: Episode, ms: Long) {
+        ensureController()
         if (currentId == e.id) {
             controller?.let {
                 it.seekTo(ms)
@@ -396,6 +398,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         keep(e)
         lib.updateState(e) { it.copy(positionMs = ms, played = false) }
         lib.playNow(e)
+        ensureController()
     }
 
     fun playNext(e: Episode) {
@@ -537,6 +540,8 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     /** How far along making a clip is, 0–100, or null when no clip is being made. */
     var clipProgress by mutableStateOf<Int?>(null); private set
     private var clipper: Transformer? = null
+    /** The file the clip being made goes to. */
+    private var clipFile: File? = null
     /** While previewing a clip, where to stop. */
     private var previewEndMs: Long? = null
 
@@ -563,27 +568,43 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         // Clips made earlier were already saved or shared.
         dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000L) it.delete() }
         val out = File(dir, Clips.fileName(podcastTitle(e.podcastId), e.title, startMs)).also { it.delete() }
+        var self: Transformer? = null
         val transformer = Transformer.Builder(context)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setAssetLoaderFactory(Clips.assetLoaderFactory(context))
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    if (self == null || clipper !== self) return // cancelled
                     clipper = null
+                    clipFile = null
                     clipProgress = null
                     done(out)
                 }
 
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    if (self == null || clipper !== self) return // cancelled
                     clipper = null
+                    clipFile = null
                     clipProgress = null
                     out.delete()
                     say(if (exportException.cause is java.io.IOException) "Couldn't make the clip. Check your connection and try again." else "Couldn't make a clip of this episode")
                 }
             })
             .build()
+        self = transformer
         clipper = transformer
+        clipFile = out
         clipProgress = 0
-        transformer.start(Clips.editedItem(context, lib, e, startMs, endMs), out.path)
+        try {
+            transformer.start(Clips.editedItem(context, lib, e, startMs, endMs), out.path)
+        } catch (ex: Exception) {
+            clipper = null
+            clipFile = null
+            clipProgress = null
+            out.delete()
+            say("Couldn't make a clip of this episode")
+            return
+        }
         viewModelScope.launch {
             val holder = ProgressHolder()
             while (clipper === transformer) {
@@ -593,9 +614,13 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stops making the clip (if one is being made) and throws away what was made of it. */
     fun cancelClip() {
-        clipper?.cancel()
+        val c = clipper ?: return
         clipper = null
+        c.cancel() // tells no listener, so the half-made file is deleted here
+        clipFile?.delete()
+        clipFile = null
         clipProgress = null
     }
 
@@ -694,7 +719,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         topShows = Load.Loading
         viewModelScope.launch {
             topShows = try {
-                Load.Ready(withContext(Dispatchers.IO) { Directory.top() })
+                Load.Ready(withContext(Dispatchers.IO) { Directory.top().distinctBy { it.appleId } })
             } catch (e: Exception) {
                 Load.Failed(friendlyError(e))
             }
@@ -711,7 +736,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         categoryCharts[c.id] = Load.Loading
         viewModelScope.launch {
             categoryCharts[c.id] = try {
-                Load.Ready(withContext(Dispatchers.IO) { Directory.top(c.id) })
+                Load.Ready(withContext(Dispatchers.IO) { Directory.top(c.id).distinctBy { it.appleId } })
             } catch (e: Exception) {
                 Load.Failed(friendlyError(e))
             }
@@ -776,10 +801,13 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         searchJob = viewModelScope.launch {
             try {
                 when (searchMode) {
-                    SearchMode.SHOWS -> showResults = withContext(Dispatchers.IO) { Directory.searchPodcasts(q) }
-                    SearchMode.EPISODES -> episodeResults = withContext(Dispatchers.IO) { Directory.searchEpisodes(q) }
-                    SearchMode.VIDEO -> videoResults = withContext(Dispatchers.IO) { Directory.searchEpisodes(q, limit = 200).filter { it.episode.isVideo } }
-                    SearchMode.MY_EPISODES -> myResults = withContext(Dispatchers.IO) { lib.searchEpisodes(q) }
+                    // Each result is a list key, so no result may appear twice.
+                    SearchMode.SHOWS -> showResults = withContext(Dispatchers.IO) { Directory.searchPodcasts(q).distinctBy { it.appleId } }
+                    SearchMode.EPISODES -> episodeResults = withContext(Dispatchers.IO) { Directory.searchEpisodes(q).distinctBy { it.episode.id } }
+                    SearchMode.VIDEO -> videoResults = withContext(Dispatchers.IO) {
+                        Directory.searchEpisodes(q, limit = 200).filter { it.episode.isVideo }.distinctBy { it.episode.id }
+                    }
+                    SearchMode.MY_EPISODES -> myResults = withContext(Dispatchers.IO) { lib.searchEpisodes(q).distinctBy { it.id } }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -816,8 +844,15 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         search()
     }
 
-    /** Opens a feed address, Apple Podcasts link or itpc:// / pcast:// / feed:// link. */
-    fun openLink(raw: String) {
+    /** A feed address another app sent, waiting for you to say it may be read. */
+    var confirmFeed by mutableStateOf<String?>(null)
+
+    /**
+     * Opens a feed address, Apple Podcasts link or itpc:// / pcast:// / feed:// link. A feed
+     * address that came from another app ([fromOtherApp]) is only read once you say so, since
+     * it could point at anything, your own network included.
+     */
+    fun openLink(raw: String, fromOtherApp: Boolean = false) {
         val link = raw.trim().substringBefore(' ').trim()
         val apple = Directory.appleIdIn(link)
         if (apple != null) {
@@ -837,8 +872,13 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
             say("That isn't a podcast link")
             return
         }
+        val known = lib.findByFeed(url)
+        if (fromOtherApp && known == null) {
+            confirmFeed = url
+            return
+        }
         selectSection(Section.DISCOVER)
-        open(Screen.PodcastPage(lib.findByFeed(url)?.id ?: url))
+        open(Screen.PodcastPage(known?.id ?: url))
     }
 
     /** Links and notifications that opened the app. */
@@ -851,9 +891,9 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.let { openLink(it) }
+            Intent.ACTION_VIEW -> intent.dataString?.let { openLink(it, fromOtherApp = true) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
-                Regex("(https?|feed|itpc|pcast|podcast)://\\S+").find(text)?.let { openLink(it.value) } ?: say("No podcast link found in what was shared")
+                Regex("(https?|feed|itpc|pcast|podcast)://\\S+").find(text)?.let { openLink(it.value, fromOtherApp = true) } ?: say("No podcast link found in what was shared")
             }
         }
         intent.action = null
@@ -866,10 +906,15 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     fun importOpml(uri: Uri) {
         viewModelScope.launch {
             try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
+                val outlines = withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { readCapped(it, OPML_LIMIT) } ?: ByteArray(0)
+                    if (bytes.size > OPML_LIMIT) null
+                    else Opml.parse(decodeXml(bytes)).filter { lib.findByFeed(it.feedUrl)?.subscribed != true }
                 }
-                val outlines = Opml.parse(text).filter { lib.findByFeed(it.feedUrl)?.subscribed != true }
+                if (outlines == null) {
+                    say("That file is too big to be a list of shows")
+                    return@launch
+                }
                 if (outlines.isEmpty()) {
                     say("No new shows in that file")
                     return@launch
@@ -899,6 +944,34 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Reads at most [limit] + 1 bytes, so a file over the limit can be told apart without reading it all. */
+    private fun readCapped(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (out.size() <= limit) {
+            val n = input.read(buf, 0, minOf(buf.size, limit + 1 - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** XML bytes to text: by the byte-order mark, else the XML declaration's encoding, else UTF-8. */
+    private fun decodeXml(bytes: ByteArray): String {
+        fun at(i: Int) = if (i < bytes.size) bytes[i].toInt() and 0xFF else -1
+        val (charset, skip) = when {
+            at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF -> Charsets.UTF_8 to 3
+            at(0) == 0xFE && at(1) == 0xFF -> Charsets.UTF_16BE to 2
+            at(0) == 0xFF && at(1) == 0xFE -> Charsets.UTF_16LE to 2
+            else -> {
+                val head = String(bytes, 0, minOf(bytes.size, 200), Charsets.ISO_8859_1)
+                val name = Regex("<\\?xml[^>]*encoding=[\"']([\\w.:-]+)[\"']").find(head)?.groupValues?.get(1)
+                (name?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8) to 0
+            }
+        }
+        return String(bytes, skip, bytes.size - skip, charset)
+    }
+
     fun exportOpml(uri: Uri) {
         viewModelScope.launch {
             try {
@@ -911,6 +984,11 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
                 say("Couldn't save the file")
             }
         }
+    }
+
+    private companion object {
+        /** Far more than any list of shows needs. */
+        const val OPML_LIMIT = 5 * 1024 * 1024
     }
 
     // ----- Settings -----
@@ -989,7 +1067,14 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The player, for showing a video episode's picture. Null until the player service connects. */
     var videoPlayer by mutableStateOf<Player?>(null); private set
-    private var controllerFuture = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    /** Whether a connection to the player service is being made right now. */
+    private var connecting = false
+
+    /** Hears when the player service goes away (it stopped itself, or was stopped), which no player event reports. */
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) = dropController(controller)
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = syncFromPlayer()
@@ -1014,8 +1099,12 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
             var n = 0
             while (true) {
                 controller?.let {
-                    positionMs = it.currentPosition.coerceAtLeast(0)
-                    durationMs = it.duration.let { d -> if (d == C.TIME_UNSET || d < 0) 0 else d }
+                    if (!it.isConnected) {
+                        dropController(it)
+                    } else {
+                        positionMs = it.currentPosition.coerceAtLeast(0)
+                        durationMs = it.duration.let { d -> if (d == C.TIME_UNSET || d < 0) 0 else d }
+                    }
                 }
                 val until = SleepTimer.until(context)
                 sleepLeftMs = if (until > 0) (until - System.currentTimeMillis()).coerceAtLeast(0) else 0
@@ -1043,10 +1132,26 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun connect() {
+        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+            .setListener(controllerListener)
+            .buildAsync()
+        controllerFuture = future
+        connecting = true
         viewModelScope.launch {
             val c = try {
-                controllerFuture.await()
+                future.await()
             } catch (e: Exception) {
+                if (controllerFuture === future) connecting = false
+                if (e is CancellationException) throw e
+                return@launch
+            }
+            if (controllerFuture !== future) {
+                c.release()
+                return@launch
+            }
+            connecting = false
+            if (!c.isConnected) {
+                c.release()
                 return@launch
             }
             controller = c
@@ -1056,24 +1161,38 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Reconnects to the player if it was shut down (after the app sat idle). */
-    private fun ensureController() {
+    /**
+     * Connects to the player service when there's no live connection (it was never made, it
+     * failed, or the service has stopped since), unless one is being made already. Everything
+     * that plays, seeks or skips calls this first.
+     */
+    fun ensureController() {
         val c = controller
-        if (c != null && !c.isConnected) {
-            c.removeListener(playerListener)
-            c.release()
-            controller = null
-            videoPlayer = null
-            controllerFuture = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
-            connect()
+        if (c != null) {
+            if (c.isConnected) return
+            dropController(c)
         }
+        if (!connecting) connect()
+    }
+
+    /** Forgets a connection that has ended: nothing is playing until it's made again. */
+    private fun dropController(c: MediaController) {
+        if (controller !== c) return
+        c.removeListener(playerListener)
+        c.release()
+        controller = null
+        videoPlayer = null
+        currentId = null
+        isPlaying = false
+        isBuffering = false
+        previewEndMs = null
     }
 
     override fun onCleared() {
         cancelClip()
         equaliser.close()
         controller?.removeListener(playerListener)
-        MediaController.releaseFuture(controllerFuture)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
     }
 
     private fun syncFromPlayer() {
@@ -1098,9 +1217,20 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         if (c.isPlaying) c.pause() else resume(c)
     }
 
-    fun seekBack() = controller?.seekBack()
-    fun seekForward() = controller?.seekForward()
-    fun seekTo(ms: Long) = controller?.seekTo(ms)
+    fun seekBack() {
+        ensureController()
+        controller?.seekBack()
+    }
+
+    fun seekForward() {
+        ensureController()
+        controller?.seekForward()
+    }
+
+    fun seekTo(ms: Long) {
+        ensureController()
+        controller?.seekTo(ms)
+    }
 
     /** Skips to the next episode in Up Next, leaving this one unfinished. */
     fun nextEpisode() {
@@ -1112,6 +1242,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
         }
         lib.playNow(next, play = isPlaying)
         lib.removeFromQueue(id)
+        ensureController()
     }
 
     fun chapterIndex(chapters: List<Chapter>): Int = chapters.indexAt(positionMs + 250)

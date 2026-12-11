@@ -575,6 +575,17 @@ adb shell dumpsys appwidget > "$OUT/appwidget.txt"
 grep -q "podcasts.PlayerWidget" "$OUT/appwidget.txt" || fail "the home-screen widget isn't registered with the launcher"
 echo "PASS: home-screen widget is available"
 
+echo "--- A feed link from another app asks before the feed is read"
+adb shell am start -W -a android.intent.action.VIEW -d "pcast://10.0.2.2:8000/not-followed.xml" -n "$PKG/.MainActivity" > /dev/null
+wait_for confirm-feed 'text="Open this feed\?"' 15 "a pcast:// link from another app opened without asking"
+grep -q '10\.0\.2\.2' "$OUT/confirm-feed.xml" || fail "the question doesn't say where the feed is"
+shot 17a-confirm-feed
+tap confirm-feed "Cancel" last
+sleep 1
+dump confirm-feed-gone
+grep -q 'text="Open this feed?"' "$OUT/confirm-feed-gone.xml" && fail "Cancel didn't close the question"
+echo "PASS: links from other apps ask before reading a feed"
+
 echo "--- Backup and restore: back up to Download/Podwave, wipe the app (like a new phone), restore"
 BK=/sdcard/Download/Podwave
 scroll_to() { # scroll_to <dump name> <text>: scroll down until <text> is on screen, above the mini player

@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) vm.handleIntent(intent)
+        if (savedInstanceState == null) handle(intent)
         ThemeSettings.load(this)
         Backups.start(this)
         setContent {
@@ -34,6 +34,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        vm.handleIntent(intent)
+        handle(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // The player service may have stopped while the app was out of sight: connect again.
+        vm.ensureController()
+    }
+
+    /**
+     * Handles a link or notification once. Reopening the app from Recents hands the first intent
+     * over again (marked as launched from history), so it's ignored then, and the one kept as the
+     * activity's intent is replaced by a plain launch once handled.
+     */
+    private fun handle(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.handleIntent(intent)
+        setIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(this, MainActivity::class.java))
     }
 }
