@@ -290,7 +290,7 @@ fun EpisodeMenu(
             if (s?.starred == true) MenuItem("Remove from Favourites", Icons.Rounded.FavoriteBorder) { vm.toggleStar(e); close() }
             else MenuItem("Add to Favourites", Icons.Rounded.Favorite) { vm.toggleStar(e); close() }
             if (s?.isNew == true) MenuItem("Dismiss from New", Icons.Rounded.Archive) { vm.dismissNew(listOf(e.id)); close() }
-            MenuItem("Share", Icons.Rounded.Share) { context.startActivity(vm.shareIntent(e)); close() }
+            MenuItem("Share", Icons.Rounded.Share) { context.openOutside(vm.shareIntent(e)); close() }
             if (showShow) MenuItem("Go to show", Icons.Rounded.Podcasts) { vm.openPodcast(e.podcastId); close() }
         }
     }
@@ -414,13 +414,17 @@ fun Modifier.horizontalScrollIfNeeded(): Modifier = this.then(Modifier.horizonta
 fun NotesText(notes: RichText, onTime: (Long) -> Unit, modifier: Modifier = Modifier) {
     val linkColor = MaterialTheme.colorScheme.primary
     val timeColor = LocalAppColors.current.coral
-    val text: AnnotatedString = remember(notes, linkColor, timeColor) {
+    val context = LocalContext.current
+    val text: AnnotatedString = remember(notes, linkColor, timeColor, context) {
         buildAnnotatedString {
             append(notes.text)
             for (s in notes.spans) {
                 when (val l = s.link) {
+                    // Opened here rather than by Compose, which crashes when no app can open the link.
                     is NoteLink.Web -> addLink(
-                        LinkAnnotation.Url(l.url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))),
+                        LinkAnnotation.Url(l.url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))) {
+                            context.openOutside(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(l.url)))
+                        },
                         s.start,
                         s.end,
                     )

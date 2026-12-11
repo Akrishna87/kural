@@ -2,9 +2,13 @@ package io.github.akrishna87.podcasts.ui
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -26,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,22 +41,61 @@ import kotlinx.coroutines.delay
 
 /**
  * Whether the phone is locked right now: checked the moment the app comes on screen (so waking
- * the phone never shows your library first), then twice a second while it stays there.
+ * the phone never shows your library first), twice a second while it stays there, and straight
+ * away when the screen goes off or the phone is unlocked.
  */
 @Composable
 fun rememberPhoneLocked(): Boolean {
     val context = LocalContext.current
     val keyguard = remember { context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val locked by produceState(keyguard.isKeyguardLocked, lifecycle) {
+    var locked by remember { mutableStateOf(keyguard.isKeyguardLocked) }
+    LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                value = keyguard.isKeyguardLocked
+                locked = keyguard.isKeyguardLocked
                 delay(500)
             }
         }
     }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                locked = when (intent?.action) {
+                    // The lock may follow a little later; nothing private shows until it's checked again.
+                    Intent.ACTION_SCREEN_OFF -> true
+                    Intent.ACTION_USER_PRESENT -> false
+                    else -> keyguard.isKeyguardLocked
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
     return locked
+}
+
+/** Whether the phone is locked at this very moment (not as of the last check). */
+fun Context.isPhoneLocked(): Boolean = (getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
+/**
+ * Opens something outside Podwave (a share sheet, a web page). Never while the phone is locked,
+ * since that would hand the locked phone to another app; says so when no app can open it.
+ */
+fun Context.openOutside(intent: Intent): Boolean {
+    if (isPhoneLocked()) return false
+    return try {
+        startActivity(intent)
+        true
+    } catch (e: Exception) {
+        Toast.makeText(this, "No app on this phone can open that", Toast.LENGTH_SHORT).show()
+        false
+    }
 }
 
 /** Lets the app's window show over the lock screen (or stops it). */

@@ -286,7 +286,7 @@ fun PlayerScreen(vm: PodcastViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = {
-                        context.startActivity(vm.shareIntent(e, at))
+                        context.openOutside(vm.shareIntent(e, at))
                         dialog = null
                     }) { Text("Share moment") }
                 },
@@ -323,6 +323,7 @@ internal fun previousEpisode(vm: PodcastViewModel) {
         return
     }
     vm.lib.playNow(before, play = vm.isPlaying)
+    vm.ensureController()
 }
 
 @Composable
@@ -394,7 +395,7 @@ private fun NowPanel(vm: PodcastViewModel, e: Episode, art: String?, show: Strin
             val context = LocalContext.current
             Box(
                 Modifier.align(Alignment.BottomEnd).padding(10.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f))
-                    .clickable { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
+                    .clickable { context.openOutside(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text("Chapter link", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -419,6 +420,21 @@ private fun VideoPanel(vm: PodcastViewModel, e: Episode) {
     val prefs = vm.prefs()
     val back = Settings.skipBackSec(prefs)
     val forward = Settings.skipForwardSec(prefs)
+    // The view showing the picture. Going full screen and back hands the player from one view to
+    // the other (the new one first), so the view going away can't take the picture with it.
+    val target = remember { arrayOfNulls<PlayerView>(1) }
+    val attach = { view: PlayerView, p: Player ->
+        val old = target[0]
+        if (old !== view && old?.player === p) PlayerView.switchTargetView(p, old, view)
+        else if (view.player !== p) view.player = p
+        target[0] = view
+    }
+    val detach = { view: PlayerView ->
+        if (target[0] === view) {
+            view.player = null
+            target[0] = null
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -444,8 +460,8 @@ private fun VideoPanel(vm: PodcastViewModel, e: Episode) {
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                     }
                 },
-                update = { it.player = player },
-                onRelease = { it.player = null },
+                update = { attach(it, player) },
+                onRelease = detach,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -461,13 +477,13 @@ private fun VideoPanel(vm: PodcastViewModel, e: Episode) {
             modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
         ) { Icon(Icons.Rounded.Fullscreen, "Full screen", tint = Color.White) }
     }
-    if (fullScreen && player != null) FullScreenVideo(player) { fullScreen = false }
+    if (fullScreen && player != null) FullScreenVideo(player, attach, detach) { fullScreen = false }
 }
 
 /** The video over the whole screen, turned sideways, with the player's own controls. */
 @OptIn(UnstableApi::class)
 @Composable
-private fun FullScreenVideo(player: Player, onClose: () -> Unit) {
+private fun FullScreenVideo(player: Player, attach: (PlayerView, Player) -> Unit, detach: (PlayerView) -> Unit, onClose: () -> Unit) {
     val activity = LocalContext.current as? android.app.Activity
     DisposableEffect(Unit) {
         val before = activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -485,8 +501,8 @@ private fun FullScreenVideo(player: Player, onClose: () -> Unit) {
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                     }
                 },
-                update = { it.player = player },
-                onRelease = { it.player = null },
+                update = { attach(it, player) },
+                onRelease = detach,
                 modifier = Modifier.fillMaxSize(),
             )
             IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {

@@ -140,7 +140,7 @@ private fun EpisodeDetails(vm: PodcastViewModel, e: Episode) {
                             if (s?.starred == true) "Remove from Favourites" else "Favourite",
                             active = s?.starred == true,
                         ) { vm.toggleStar(e) }
-                        RoundAction(Icons.Rounded.Share, "Share") { context.startActivity(vm.shareIntent(e)) }
+                        RoundAction(Icons.Rounded.Share, "Share") { context.openOutside(vm.shareIntent(e)) }
                     }
                 }
             }

@@ -98,7 +98,7 @@ private fun ShowPage(vm: PodcastViewModel, feedUrl: String) {
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 MenuItem("Share show", Icons.Rounded.Share) {
                                     menu = false
-                                    context.startActivity(
+                                    context.openOutside(
                                         Intent.createChooser(
                                             Intent(Intent.ACTION_SEND).setType("text/plain")
                                                 .putExtra(Intent.EXTRA_TEXT, "${podcast.title}\n${podcast.link ?: podcast.feedUrl}\n\nFeed: ${podcast.feedUrl}"),
@@ -113,7 +113,7 @@ private fun ShowPage(vm: PodcastViewModel, feedUrl: String) {
                                 podcast.link?.let { link ->
                                     MenuItem("Website", Icons.Rounded.Language) {
                                         menu = false
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
+                                        context.openOutside(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
                                     }
                                 }
                             }
@@ -193,7 +193,7 @@ private fun ShowPage(vm: PodcastViewModel, feedUrl: String) {
             }
             if (podcast.fundingUrl != null) {
                 TextButton(
-                    onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(podcast.fundingUrl))) } },
+                    onClick = { context.openOutside(Intent(Intent.ACTION_VIEW, Uri.parse(podcast.fundingUrl))) },
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
                     Icon(Icons.Rounded.Favorite, contentDescription = null, tint = Palette.Coral, modifier = Modifier.size(18.dp))
