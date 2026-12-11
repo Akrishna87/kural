@@ -30,7 +30,7 @@ object Http {
     private const val MAX_STREAM_BYTES = 300_000_000L
     /** A whole request, redirects included, may take this long; a server that drips bytes is cut off. */
     private const val FETCH_DEADLINE_MS = 2 * 60_000L
-    private const val STREAM_DEADLINE_MS = 3 * 60_000L
+    private const val STREAM_DEADLINE_MS = 5 * 60_000L
 
     /**
      * Opens [url], following redirects (podcast hosts chain several through tracking services,
