@@ -13,7 +13,7 @@ import java.nio.charset.Charset
 import java.util.zip.GZIPInputStream
 
 /** A fetched page. [notModified] means the feed hasn't changed since the last visit. */
-class HttpResult(val body: String, val finalUrl: String, val etag: String?, val lastModified: String?, val notModified: Boolean)
+class HttpResult(val body: String, val etag: String?, val lastModified: String?, val notModified: Boolean)
 
 /** Something read straight off the network; [value] is null when [notModified]. */
 class Streamed<T>(val value: T?, val etag: String?, val lastModified: String?, val notModified: Boolean)
@@ -91,7 +91,7 @@ object Http {
         maxBytes: Int = MAX_BYTES,
     ): HttpResult {
         val deadline = System.nanoTime() + FETCH_DEADLINE_MS * 1_000_000
-        val c = open(url, etag, lastModified, timeoutMs, deadline) ?: return HttpResult("", url, etag, lastModified, notModified = true)
+        val c = open(url, etag, lastModified, timeoutMs, deadline) ?: return HttpResult("", etag, lastModified, notModified = true)
         try {
             val raw = Capped(body(c), maxBytes.toLong(), deadline, "The file is too large").use { input ->
                 val out = ByteArrayOutputStream()
@@ -103,7 +103,7 @@ object Http {
                 }
                 out.toByteArray()
             }
-            return HttpResult(decode(raw, c.contentType), c.url.toString(), c.getHeaderField("ETag"), c.getHeaderField("Last-Modified"), notModified = false)
+            return HttpResult(decode(raw, c.contentType), c.getHeaderField("ETag"), c.getHeaderField("Last-Modified"), notModified = false)
         } catch (e: OutOfMemoryError) {
             throw IOException("The file is too large", e)
         } finally {

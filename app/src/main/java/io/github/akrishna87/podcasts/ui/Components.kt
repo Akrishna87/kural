@@ -505,6 +505,3 @@ fun speedLabel(s: Float): String {
     val rounded = Math.round(s * 100) / 100f
     return (if (rounded == rounded.toInt().toFloat()) String.format(Locale.US, "%.1f", rounded) else String.format(Locale.US, "%.2f", rounded).trimEnd('0')) + "×"
 }
-
-/** "12:34 / 45:00". */
-fun clockPair(pos: Long, dur: Long) = if (dur > 0) "${formatClock(pos)} / ${formatClock(dur)}" else formatClock(pos)

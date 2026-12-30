@@ -26,7 +26,6 @@ object Settings {
     const val DELETE_PLAYED = "delete_played"
     const val WIFI_ONLY = "wifi_only"
     const val REFRESH_HOURS = "refresh_hours"
-    const val COUNTRY = "country"
 
     val SKIP_CHOICES = listOf(5, 10, 15, 30, 45, 60, 90)
     val REFRESH_CHOICES = listOf(0, 1, 3, 6, 12, 24)

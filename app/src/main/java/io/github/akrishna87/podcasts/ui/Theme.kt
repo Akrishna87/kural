@@ -135,8 +135,6 @@ object Palette {
     val Violet get() = colors.violet
     val Coral get() = colors.coral
     val Gold get() = colors.gold
-    /** Favourites: the pink of the app icon's wave. */
-    val Heart get() = colors.heart
     val Green get() = colors.green
 }
 
