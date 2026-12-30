@@ -331,4 +331,19 @@ class FeedTest {
         assertNotNull(list.firstOrNull { it.feedUrl == "http://w.example.com/feed" })
         assertNull(list.firstOrNull { it.title == "No url" })
     }
+
+    @Test
+    fun picturesMustBeWebAddresses() {
+        val feed = FeedParser.parse(
+            """<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>S</title>
+            <itunes:image href="file:///data/local/a.png"/>
+            <item><title>E</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg"/>
+            <itunes:image href="content://other.app/b.png"/></item></channel></rss>""",
+            "https://example.com/feed",
+        )
+        assertNull(feed.podcast.artworkUrl)
+        assertNull(feed.episodes.single().artworkUrl)
+        val chapters = ChaptersJson.parse("""{"chapters":[{"startTime":0,"title":"A","img":"file:///a.png"}]}""", "https://example.com/c.json")
+        assertNull(chapters.single().imageUrl)
+    }
 }

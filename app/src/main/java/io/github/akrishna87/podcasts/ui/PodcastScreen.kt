@@ -98,10 +98,11 @@ private fun ShowPage(vm: PodcastViewModel, feedUrl: String) {
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 MenuItem("Share show", Icons.Rounded.Share) {
                                     menu = false
+                                    // The feed address only when there is no website: a members-only feed's address is private.
                                     context.openOutside(
                                         Intent.createChooser(
                                             Intent(Intent.ACTION_SEND).setType("text/plain")
-                                                .putExtra(Intent.EXTRA_TEXT, "${podcast.title}\n${podcast.link ?: podcast.feedUrl}\n\nFeed: ${podcast.feedUrl}"),
+                                                .putExtra(Intent.EXTRA_TEXT, "${podcast.title}\n${podcast.link ?: podcast.feedUrl}"),
                                             "Share show",
                                         ),
                                     )

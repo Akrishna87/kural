@@ -633,16 +633,18 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----- Sharing -----
 
-    /** A share sheet for an episode, optionally from a moment in it. */
+    /**
+     * A share sheet for an episode, optionally from a moment in it. Never includes the feed or audio
+     * address: a members-only show's addresses carry the subscriber's private key.
+     */
     fun shareIntent(e: Episode, atMs: Long? = null): Intent {
         val show = podcastTitle(e.podcastId)
-        val link = e.link ?: lib.podcast(e.podcastId)?.link ?: e.audioUrl
+        val link = e.link ?: lib.podcast(e.podcastId)?.link
         val text = buildString {
             append("“").append(e.title).append("”")
             if (show.isNotEmpty()) append(" — ").append(show)
             if (atMs != null && atMs > 0) append("\nListen from ").append(formatClock(atMs))
-            append("\n").append(link)
-            if (atMs == null || atMs <= 0) append("\n\nFeed: ").append(e.podcastId)
+            if (link != null) append("\n").append(link)
         }
         return Intent.createChooser(
             Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, e.title),

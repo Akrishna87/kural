@@ -26,7 +26,7 @@ object ChaptersJson {
                     startMs = (start * 1000).toLong(),
                     title = c.optString("title").trim(),
                     url = c.optString("url").takeIf { it.startsWith("http") },
-                    imageUrl = c.optString("img").takeIf { it.isNotBlank() }?.let { if (baseUrl.isEmpty()) it else resolveUrl(baseUrl, it) },
+                    imageUrl = c.optString("img").takeIf { it.isNotBlank() }?.let { if (baseUrl.isEmpty()) it else resolveUrl(baseUrl, it) }?.takeIf(::isWebUrl),
                 )
             }
             .sortedBy { it.startMs }
