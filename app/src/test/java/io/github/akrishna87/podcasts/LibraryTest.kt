@@ -267,4 +267,14 @@ class LibraryTest {
         assertTrue(java.io.File(tmp.root, "states.json").isFile)
         assertTrue(tmp.root.walkTopDown().none { it.name.endsWith(".tmp") })
     }
+
+    @Test
+    fun playedFavouritesAndBookmarkedEpisodesKeepTheirDownloads() {
+        val lib = library()
+        lib.storeFeed(ParsedFeed(podcast, listOf(ep(4), ep(3), ep(2), ep(1))), subscribe = true)
+        for (n in 1..3) lib.updateState(ep(n)) { it.copy(downloaded = true) }
+        lib.updateState(ep(2)) { it.copy(starred = true) }
+        lib.addBookmark(ep(3), 1_000, "")
+        assertEquals(listOf(true, false, false, false), (1..4).map { lib.canDeletePlayed(ep(it).id) })
+    }
 }

@@ -361,7 +361,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun afterFinished(id: String) {
-        if (Settings.deletePlayed(prefs) && lib.state(id)?.downloaded == true && lib.bookmarks(id).isEmpty() && lib.state(id)?.starred != true) {
+        if (Settings.deletePlayed(prefs) && lib.canDeletePlayed(id)) {
             Downloads.delete(this, lib, id)
         }
         // Autoplay: with nothing left in Up Next, carry on with the show's next episode (the one

@@ -539,6 +539,11 @@ class Library(private val dir: File, private val writer: ScheduledExecutorServic
     @Synchronized
     fun state(id: String): EpisodeState? = states[id]
 
+    /** Whether a played episode's download can go: favourites and bookmarked episodes are kept. */
+    @Synchronized
+    fun canDeletePlayed(id: String): Boolean =
+        states[id]?.let { it.downloaded && !it.starred } == true && bookmarks.none { it.episodeId == id }
+
     @Synchronized
     fun states(): List<EpisodeState> = states.values.toList()
 

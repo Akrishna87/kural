@@ -430,7 +430,7 @@ class PodcastViewModel(app: Application) : AndroidViewModel(app) {
     fun markPlayed(e: Episode, played: Boolean) {
         keep(e)
         lib.markPlayed(e.id, played)
-        if (played && Settings.deletePlayed(prefs) && lib.state(e.id)?.downloaded == true) Downloads.delete(context, lib, e.id)
+        if (played && Settings.deletePlayed(prefs) && lib.canDeletePlayed(e.id)) Downloads.delete(context, lib, e.id)
     }
 
     fun markAllPlayed(podcastId: String) {
