@@ -106,3 +106,16 @@ order).
 
 Builds are made by the [Podwave APK workflow](.github/workflows/podcasts-apk.yml) on every
 push to this repo.
+
+### Signing
+
+Android takes an update only from the key that signed the installed app. `signing/sideload.keystore`
+is public, so published builds are signed with a private key, `signing/release.p12`, which is locked
+with the `RELEASE_KEY_PASSWORD` repository secret. `signing/rotation.lineage` tells phones that it took
+over from the old key, so installed copies update in place and Android 9+ then refuses the old key.
+Android 8 only knows the old one.
+
+To set it up once, add the secret (at least 20 random characters, and keep a copy in a password manager:
+without it no more updates can be made), then run the
+[Signing key](https://github.com/Akrishna87/kural/actions/workflows/signing-key.yml) workflow. Until then,
+builds use the old key.

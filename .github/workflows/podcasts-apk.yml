@@ -28,12 +28,20 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew --no-daemon --stacktrace testReleaseUnitTest assembleRelease
-      - name: Name the APK
-        run: cp app/build/outputs/apk/release/app-release.apk Podwave.apk
+      - name: Sign the APK
+        env:
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          built=app/build/outputs/apk/release/app-release.apk
+          bash ci/sign.sh "$built" Podwave.apk
+          # Signed with only the old public key: the emulator test checks that phones refuse it.
+          if [ -e signing/release.p12 ]; then cp "$built" old-key.apk; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Podwave-apk
-          path: Podwave.apk
+          path: |
+            Podwave.apk
+            old-key.apk
 
   smoke-test:
     needs: build
@@ -44,6 +52,11 @@ jobs:
         with:
           name: Podwave-apk
           path: apk
+      - name: Get the published build, to test updating from it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release download podcasts-latest --pattern Podwave.apk --dir previous || echo "::warning::No published build to update from"
       - name: Install ffmpeg (for the test show's audio)
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
       - name: Enable KVM
@@ -62,6 +75,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           script: |
+            bash ci/update-test.sh apk/Podwave.apk previous/Podwave.apk apk/old-key.apk
             bash ci/updater-test.sh apk/Podwave.apk smoke-out/updater
             bash ci/smoke-test.sh apk/Podwave.apk smoke-out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
